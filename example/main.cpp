@@ -12,10 +12,8 @@
 #include <functional>
 #include <iostream>
 #include <Meta.hpp>
-#include <MetaResourceVisitor.hpp>
 #include <queue>
 #include <thread>
-#include <tuple>
 #include <vector>
 
 #include "MetaResourceList.h"
@@ -27,7 +25,7 @@ int main()
 	 * Static tests
 	 ***************/
 	// check global registered resources
-	static_assert(std::tuple_size_v<Meta::TGlobalResourceList> > 0);
+	static_assert(Meta::TypeListSize(Meta::TGlobalResourceList{}) > 0);
 	// check members via C++26 reflection
 	using TMode = Meta::EResourceAccessMode;
 	static_assert(std::is_same_v<typename [:std::meta::type_of(CFoo::CMeta::TNumber<TMode::READ>::MEMBER_INFO):], int>);
@@ -61,71 +59,71 @@ int main()
 	static_assert(std::is_same_v<Meta::TResourceTypes<TSomeStringRead, TSomeStringWrite>,
 	                             Meta::CFilteredResourceTypeList<TSomeStringWrite>>); // filters out TSomeStringRead
 	static_assert(std::is_same_v<Meta::TResourceTypes<TSomeStringWrite, TSomeStringRead>::TTypes, // different order
-	                             std::tuple<TSomeStringWrite>>); // filters out TSomeStringRead
+	                             Meta::CTypeList<TSomeStringWrite>>); // filters out TSomeStringRead
 	static_assert(std::is_same_v<decltype(
 		                             Meta::CMethodResources<TSomeStringRead, TSomeStringWrite>
 		                             ::GetFilteredResources()
 	                             ),
-	                             std::tuple<TSomeStringWrite>>); // filters out TSomeStringRead
+	                             Meta::CTypeList<TSomeStringWrite>>); // filters out TSomeStringRead
 	static_assert(std::is_same_v<decltype(
 		                             Meta::CMethodResources<TSomeStringWrite, TSomeStringRead> // different order
 		                             ::GetFilteredResources()
 	                             ),
-	                             std::tuple<TSomeStringWrite>>); // filters out TSomeStringRead
+	                             Meta::CTypeList<TSomeStringWrite>>); // filters out TSomeStringRead
 	// check Methods have the right resources
 	static_assert(std::is_same_v<decltype(CFoo::CMeta::TMethodA::GetFilteredResources()),
-	                             std::tuple<CFoo::CMeta::TNumber<TMode::WRITE>,
-	                                        TSomeNumberWrite,
-	                                        TSomeStringRead>>);
+	                             Meta::CTypeList<CFoo::CMeta::TNumber<TMode::WRITE>,
+	                                             TSomeNumberWrite,
+	                                             TSomeStringRead>>);
 	static_assert(std::is_same_v<decltype(CFoo::CMeta::TMethodB::GetFilteredResources()),
-	                             std::tuple<TSomeNumberWrite,
-	                                        TSomeStringWrite>>);
+	                             Meta::CTypeList<TSomeNumberWrite,
+	                                             TSomeStringWrite>>);
 	static_assert(std::is_same_v<decltype(CFoo::CMeta::TMethodC::GetFilteredResources()),
-	                             std::tuple<TSomeNumberWrite,
-	                                        TSomeStringWrite,
-	                                        TAnotherStringWrite>>);
+	                             Meta::CTypeList<TSomeNumberWrite,
+	                                             TSomeStringWrite,
+	                                             TAnotherStringWrite>>);
 	static_assert(std::is_same_v<decltype(IFooBar::CMeta::TAbstractMethod::GetFilteredResources()),
-	                             std::tuple<TFooBarNumRead,
-	                                        TBarFooNumRead>>);
+	                             Meta::CTypeList<TFooBarNumRead,
+	                                             TBarFooNumRead>>);
 	static_assert(std::is_same_v<decltype(IFooBar::CMeta::TVirtualMethod::GetFilteredResources()),
-	                             std::tuple<TOtherFooBarNumWrite,
-	                                        TFooBarNumWrite>>);
+	                             Meta::CTypeList<TOtherFooBarNumWrite,
+	                                             TFooBarNumWrite>>);
 	// check recursion (by mixing a CMethodResources' param pack with a CMethodResources and a CMemberResourceAccess)
 	using TRecursiveMethodResources = Meta::CMethodResources<TSomeMethodResources, TSomeStringRead>;
 	static_assert(std::is_same_v<decltype(TRecursiveMethodResources::GetResources()),
-	                             std::tuple<TSomeNumberWrite, TSomeStringWrite, TSomeStringRead>>);
+	                             Meta::CTypeList<TSomeNumberWrite, TSomeStringWrite, TSomeStringRead>>);
 	static_assert(std::is_same_v<decltype(TRecursiveMethodResources::GetFilteredResources()),
-	                             std::tuple<TSomeNumberWrite, TSomeStringWrite>>); // filters out TSomeStringRead
+	                             Meta::CTypeList<TSomeNumberWrite, TSomeStringWrite>>); // filters out TSomeStringRead
 
 	// Retrieve filtered resources
-	// type: std::tuple<CSomeNumber<EResourceAccessMode::WRITE>,  // TSomeNumberWrite
-	//                  CSomeString<EResourceAccessMode::WRITE>>  // TSomeStringWrite
+	// type: Meta::CTypeList<CResourceAccess<^^CBar::someNumber, Meta::EResourceAccessMode::WRITE>,  // TSomeNumberWrite
+	//                       CResourceAccess<^^CBar::someString, Meta::EResourceAccessMode::WRITE>>  // TSomeStringWrite
 	constexpr auto barMethod = Meta::Bar::MMethod::GetFilteredResources();
 	static_assert(std::is_same_v<std::decay_t<decltype(barMethod)>,
-	                             std::tuple<TSomeNumberWrite,
-	                                        TSomeStringWrite>>);
-	static_assert( // CSomeNumber<EResourceAccessMode::WRITE>
-		std::get<0>(barMethod).ACCESS_MODE == TMode::WRITE
+	                             Meta::CTypeList<TSomeNumberWrite,
+	                                             TSomeStringWrite>>);
+	static_assert( // CResourceAccess<^^CBar::someNumber, Meta::EResourceAccessMode::WRITE>
+		Meta::TypeListAt<0>(barMethod).ACCESS_MODE == TMode::WRITE
 	);
-	static_assert( // CSomeString<EResourceAccessMode::WRITE>
-		std::get<1>(barMethod).ACCESS_MODE == TMode::WRITE
+	static_assert( // CResourceAccess<^^CBar::someString, Meta::EResourceAccessMode::WRITE>
+		Meta::TypeListAt<1>(barMethod).ACCESS_MODE == TMode::WRITE
 	);
-	// input types:    std::tuple<CSomeNumber<EResourceAccessMode::WRITE>,     // TSomeNumberWrite
-	//                            CSomeString<EResourceAccessMode::WRITE>,     // TSomeStringWrite
-	//                            CSomeString<EResourceAccessMode::READ>,      // TSomeStringRead
-	//                            CSomeString<EResourceAccessMode::READ>,      // TSomeStringRead
-	//                            CAnotherString<EResourceAccessMode::WRITE>>  // TAnotherStringWrite
+	// input types:    Meta::CTypeList<CSomeNumber<EResourceAccessMode::WRITE>,     // TSomeNumberWrite
+	//                                 CSomeString<EResourceAccessMode::WRITE>,     // TSomeStringWrite
+	//                                 CSomeString<EResourceAccessMode::READ>,      // TSomeStringRead
+	//                                 CSomeString<EResourceAccessMode::READ>,      // TSomeStringRead
+	//                                 CAnotherString<EResourceAccessMode::WRITE>>  // TAnotherStringWrite
 	// ---------------------------------------------------------------------------------------------
-	// filtered types: std::tuple<CSomeNumber<EResourceAccessMode::WRITE>,     // TSomeNumberWrite
-	//                            CSomeString<EResourceAccessMode::WRITE>,     // TSomeStringWrite
-	//                            CAnotherString<EResourceAccessMode::WRITE>>  // TAnotherStringWrite
+	// filtered types: Meta::CTypeList<CSomeNumber<EResourceAccessMode::WRITE>,     // TSomeNumberWrite
+	//                                 CSomeString<EResourceAccessMode::WRITE>,     // TSomeStringWrite
+	//                                 CAnotherString<EResourceAccessMode::WRITE>>  // TAnotherStringWrite
 	constexpr auto fooMethodC = Meta::Foo::MMethodC::GetFilteredResources();
 	static_assert(std::is_same_v<std::decay_t<decltype(fooMethodC)>,
-	                             std::tuple<TSomeNumberWrite,
-	                                        TSomeStringWrite,
-	                                        TAnotherStringWrite>>);
+	                             Meta::CTypeList<TSomeNumberWrite,
+	                                             TSomeStringWrite,
+	                                             TAnotherStringWrite>>);
 	static_assert( // CSomeNumber<EResourceAccessMode::WRITE>
-		std::get<0>(fooMethodC).ACCESS_MODE == TMode::WRITE
+		Meta::TypeListAt<0>(fooMethodC).ACCESS_MODE == TMode::WRITE
 	);
 
 	// Use Meta helper method to check resources
@@ -195,7 +193,7 @@ int main()
 		sleep_for(sleepDuration);
 		std::cout << "Function A end\n";
 	};
-	// type std::tuple< struct Meta::Bar::CSomeString<0>, struct Meta::Foo::CNumber<1> >
+	// type Meta::CTypeList< struct Meta::Bar::CSomeString<0>, struct Meta::Foo::CNumber<1> >
 	using TTaskA = Meta::CTask<Meta::Foo::MReadSomeString>;
 	auto taskA = std::make_shared<TTaskA>(std::move(funA));
 
@@ -210,7 +208,7 @@ int main()
 		sleep_for(sleepDuration);
 		std::cout << "Function B end\n";
 	};
-	// type std::tuple< struct Meta::Bar::CSomeString<1>, struct Meta::Bar::CSomeNumber<1> >
+	// type Meta::CTypeList< struct Meta::Bar::CSomeString<1>, struct Meta::Bar::CSomeNumber<1> >
 	using TTaskB = Meta::CTask<Meta::Bar::MMethod>;
 	auto taskB = std::make_shared<TTaskB>(std::move(funB));
 
@@ -225,7 +223,7 @@ int main()
 		sleep_for(sleepDuration);
 		std::cout << "Function C end\n";
 	};
-	// type std::tuple< struct Meta::Bar::CAnotherString<1> >
+	// type Meta::CTypeList< struct Meta::Bar::CAnotherString<1> >
 	using TTaskC = Meta::CTask<Meta::Bar::MSetAnotherString>;
 	auto taskC = std::make_shared<TTaskC>(std::move(funC));
 
@@ -238,7 +236,7 @@ int main()
 		sleep_for(sleepDurationD);
 		std::cout << "Function D end\n";
 	};
-	// type std::tuple< struct Meta::CNoResource<0> >
+	// type Meta::CTypeList< struct Meta::CNoResource<0> >
 	using TTaskD = Meta::CTask<Meta::CNoResources>;
 	auto taskD = std::make_shared<TTaskD>(std::move(funD));
 
@@ -256,7 +254,7 @@ int main()
 		std::cout << "Function E end\n";
 	};
 
-	// type filtered std::tuple<struct Meta::Foo::CNumber<1>,struct Meta::Bar::CSomeNumber<1>,struct Meta::Bar::CSomeString<1>,struct Meta::Bar::CAnotherString<1> >
+	// type filtered Meta::CTypeList<struct Meta::Foo::CNumber<1>,struct Meta::Bar::CSomeNumber<1>,struct Meta::Bar::CSomeString<1>,struct Meta::Bar::CAnotherString<1> >
 	using TTaskE = Meta::CTask<Meta::Foo::MMethodA, Meta::Foo::MMethodB, Meta::Foo::MMethodC>;
 	auto taskE = std::make_shared<TTaskE>(std::move(funE));
 
@@ -278,82 +276,6 @@ int main()
 	tasks.push_back(taskC);
 	tasks.push_back(taskD);
 	tasks.push_back(taskE);
-
-	// Print resources
-
-	// Get the global resource list as tuple
-	constexpr auto seqResourceTuple = std::make_index_sequence<std::tuple_size_v<Meta::TGlobalResourceList>>{};
-	auto printTuple = [&]<typename Tuple, std::size_t... Is>(std::index_sequence<Is...>, Tuple tuple)
-	{
-		(
-			(std::cout << typeid(std::tuple_element_t<Is, Tuple>).name() <<
-				" (" << typeid(std::tuple_element_t<Is, Tuple>).hash_code() << ")" << std::endl
-			),
-			...
-		);
-	};
-	// iterate over the sequence and print all global resources
-	std::cout << "Meta::TResourceTuple types:" << std::endl;
-	printTuple(seqResourceTuple, Meta::TGlobalResourceList{});
-
-	std::cout << "" << std::endl;
-	std::cout << "Task A types:" << std::endl;
-	constexpr auto seqTaskATuple = std::make_index_sequence<std::tuple_size_v<TTaskA::TResources>>{};
-	printTuple(seqTaskATuple, TTaskA::TResources{});
-	std::cout << "Task B types:" << std::endl;
-	constexpr auto seqTaskBTuple = std::make_index_sequence<std::tuple_size_v<TTaskB::TResources>>{};
-	printTuple(seqTaskBTuple, TTaskB::TResources{});
-	std::cout << "Task C types:" << std::endl;
-	constexpr auto seqTaskCTuple = std::make_index_sequence<std::tuple_size_v<TTaskC::TResources>>{};
-	printTuple(seqTaskCTuple, TTaskC::TResources{});
-	std::cout << "Task D types:" << std::endl;
-	constexpr auto seqTaskDTuple = std::make_index_sequence<std::tuple_size_v<TTaskD::TResources>>{};
-	printTuple(seqTaskDTuple, TTaskD::TResources{});
-	std::cout << "Task E types:" << std::endl;
-	constexpr auto seqTaskETuple = std::make_index_sequence<std::tuple_size_v<TTaskE::TResources>>{};
-	printTuple(seqTaskETuple, TTaskE::TResources{});
-	std::cout << "Task E filtered resources:" << std::endl;
-	constexpr auto filteredResources = TTaskE::GetFilteredResources();
-	constexpr auto seqFilteredResources = std::make_index_sequence<std::tuple_size_v<decltype(filteredResources)>>{};
-	printTuple(seqFilteredResources, filteredResources);
-	std::cout << "" << std::endl;
-
-	// Use resource visitor with global resource list
-	using TResourceVisitor = Meta::CResourceVisitor<Meta::TGlobalResourceList>;
-
-	std::cout << "Checking task types:" << std::endl;
-	for (auto&& task : tasks)
-	{
-		std::any resources = task->GetMetaResources();
-		std::type_index typeInfo = resources.type();
-		std::cout << "Task: \t" << typeInfo.name() << " (" << typeInfo.hash_code() << ")" << std::endl;
-		size_t numResources = task->GetNumResources();
-		for (size_t idx = 0; idx < numResources; ++idx)
-		{
-			resources = task->GetMetaResource(idx);
-			typeInfo = resources.type();
-			std::cout << "\t" << (idx + 1) << ". check:\t" << typeInfo.name() << " (" << typeInfo.hash_code() << ")" <<
-				std::endl;
-			TResourceVisitor::VisitAny(
-				resources,
-				[&]<typename T>(std::tuple<T> resource_tuple)
-				{
-					if constexpr (Meta::method_resources<T>)
-					{
-						std::type_index taskType = typeid(T);
-						constexpr auto resourcesTuple = T::GetFilteredResources(); // std::tuple<Resources...>
-						std::type_index taskResourceTuple = typeid(resourcesTuple);
-						std::cout << "\tFound type:\t"
-							<< taskType.name() << " (" << taskType.hash_code() << ")"
-							<< std::endl;
-						std::cout << "\tResources:\t"
-							<< taskResourceTuple.name() << " (" << taskResourceTuple.hash_code() << ")"
-							<< std::endl;
-					}
-				}
-			);
-		}
-	}
 
 	// Schedule tasks
 	// Task A and B execution shall not overlap, since they have a conflicting resource

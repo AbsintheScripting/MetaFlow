@@ -3,14 +3,11 @@
 #include <array>
 #include <bitset>
 #include <concepts>
-#include <cstddef>
 #include <cstdint>
 #include <future>
 #include <memory>
 #include <Meta.hpp>
-#include <queue>
 #include <span>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -63,11 +60,11 @@ namespace Meta
 			|| R::ACCESS_MODE == EResourceAccessMode::WRITE;
 	}
 
-	template <typename LeftTuple, typename RightTuple>
+	template <typename LeftList, typename RightList>
 	struct CAnyPairConflicts;
 
 	template <resource_access... Ls, resource_access... Rs>
-	struct CAnyPairConflicts<std::tuple<Ls...>, std::tuple<Rs...>>
+	struct CAnyPairConflicts<CTypeList<Ls...>, CTypeList<Rs...>>
 	{
 		// For a single resource L from the left side, returns true when L conflicts with
 		// any resource on the right side. This is a fold over the right-hand pack with logical OR.
@@ -94,14 +91,14 @@ namespace Meta
 		}
 	};
 
-	template <typename LeftTuple, typename RightTuple>
+	template <typename LeftList, typename RightList>
 	consteval bool any_pair_conflicts()
 	{
-		return CAnyPairConflicts<LeftTuple, RightTuple>::Value();
+		return CAnyPairConflicts<LeftList, RightList>::Value();
 	}
 
 	/**
-	 * \brief Two methods conflict if and only if their filtered resource tuples share a member
+	 * \brief Two methods conflict if and only if their filtered resource lists share a member
 	 *        accessed with at least one write. The CNoResources sentinel touches the opaque
 	 *        CNoType::noResource member which no real method references,
 	 *        so it trivially conflicts with nothing -- including itself, since two reads do not conflict.
@@ -109,9 +106,9 @@ namespace Meta
 	template <method_resources Left, method_resources Right>
 	consteval bool methods_conflict()
 	{
-		// GetFilteredResources() returns a std::tuple<CResourceAccess...> with duplicates removed
+		// GetFilteredResources() returns a CTypeList<CResourceAccess...> with duplicates removed
 		// and read-when-write-exists collapsed to write.
-		// We compare those two tuples for any conflicting pair.
+		// We compare those two lists for any conflicting pair.
 		return any_pair_conflicts<
 			decltype(Left::GetFilteredResources()),
 			decltype(Right::GetFilteredResources())>();
@@ -152,7 +149,7 @@ namespace Meta
 			// do not overwrite the result.
 			size_t idx = 0;
 			size_t found = COUNT;
-			auto step = [&]<typename M>(std::type_identity<M>)
+			auto step = [&]<typename M>(std::type_identity<M>) -> void
 			{
 				if (found == COUNT && std::is_same_v<Method, M>)
 					found = idx;
@@ -172,7 +169,7 @@ namespace Meta
 		 *        True for any method that writes to at least one of its own resources.
 		 *        Built once at compile time, then used as an O(1) lookup at runtime by the scheduler.
 		 */
-		static constexpr std::array<TBits, COUNT> CONFLICT_ROWS = []
+		static constexpr auto CONFLICT_ROWS = [] -> std::array<TBits, COUNT>
 		{
 			// One bitset per registered method; default-initialised to all zeros.
 			std::array<TBits, COUNT> rows{};
@@ -181,18 +178,18 @@ namespace Meta
 			// and walk every method in the registry to fill that row's bits.
 			// We use a stateful lambda + fold to advance `rowIndex` once per outer step.
 			size_t rowIndex = 0;
-			auto fillRow = [&]<typename M>(std::type_identity<M>)
+			auto fillRow = [&]<typename M>(std::type_identity<M>) -> void
 			{
 				// Inner iteration: for each column method in the registry,
 				// ask whether (M, column) conflict and set the bit accordingly.
 				// `bit++` advances the column index in lockstep with the fold.
 				size_t bit = 0;
-				((rows[rowIndex].set(bit++, methods_conflict<M, Methods>())), ...);
+				(rows[rowIndex].set(bit++, methods_conflict<M, Methods>()), ...);
 				++rowIndex;
 			};
 
 			// Drive the outer iteration: one call per method in the pack.
-			((fillRow(std::type_identity<Methods>{})), ...);
+			(fillRow(std::type_identity<Methods>{}), ...);
 			return rows;
 		}();
 	};
@@ -252,7 +249,7 @@ namespace Meta
 			// This matters for fairness: two equally critical packets stay in arrival order,
 			// which is what the game loop expects.
 			std::stable_sort(order.begin(), order.end(),
-			                 [&](size_t lhs, size_t rhs)
+			                 [&](size_t lhs, size_t rhs) -> bool
 			                 {
 				                 return tasks[lhs]->GetPriority() > tasks[rhs]->GetPriority();
 			                 });
@@ -304,7 +301,7 @@ namespace Meta
 		template <scheduler_task_ptr TaskPtr, typename ShouldContinueFn>
 		static void Execute(const TSchedule& schedule,
 		                    std::span<const TaskPtr> tasks,
-		                    ShouldContinueFn&& isRunning)
+		                    ShouldContinueFn&& is_running_fn)
 		{
 			using TFuture = std::future<void>;
 			using TFuturePtr = std::shared_ptr<TFuture>;
@@ -345,20 +342,20 @@ namespace Meta
 				// and we want true parallelism between non-conflicting tasks.
 				*pFuture = std::async(
 					std::launch::async,
-					[taskHandle, parents = std::move(parentFutures), &isRunning]() mutable
+					[taskHandle, parents = std::move(parentFutures), &is_running_fn]() mutable -> void
 					{
 						// Cooperative cancellation:
 						// if the host (e.g. the game server) has stopped running,
 						// abandon the tick without invoking the task body.
-						if (!isRunning())
+						if (!is_running_fn())
 							return;
 
 						// Wait on every parent future to finish before we touch any shared resource.
 						// Locking a weak_ptr is safe even if the parent has already been destroyed;
 						// But the `futures` vector outlives this lambda because we block at the end of Execute.
-						for (auto& weak : parents)
-							if (const auto p = weak.lock())
-								p->wait();
+						for (auto& parentWeakPtr : parents)
+							if (const auto parentSharedPtr = parentWeakPtr.lock())
+								parentSharedPtr->wait();
 
 						// All parents done -- safe to run the task body.
 						taskHandle->DoTask();
@@ -382,7 +379,7 @@ namespace Meta
 		static void OrderAndExecute(std::span<const TaskPtr> tasks)
 		{
 			const TSchedule schedule = Schedule<TaskPtr>(tasks);
-			Execute<TaskPtr>(schedule, tasks, []
+			Execute<TaskPtr>(schedule, tasks, [] -> bool
 			{
 				return true;
 			});

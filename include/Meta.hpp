@@ -1,11 +1,67 @@
 #pragma once
-#include <cstddef>
+#include <cstdint>
 #include <meta>
-#include <tuple>
 #include <type_traits>
 
 namespace Meta
 {
+	/*
+	 * ####################################
+	 * type-list carrier
+	 * ####################################
+	 */
+
+	template <typename... Ts>
+	struct CTypeList
+	{};
+
+	template <typename...>
+	struct CTypeListConcat;
+
+	template <>
+	struct CTypeListConcat<>
+	{
+		using TType = CTypeList<>;
+	};
+
+	template <typename... A>
+	struct CTypeListConcat<CTypeList<A...>>
+	{
+		using TType = CTypeList<A...>;
+	};
+
+	template <typename... A, typename... B, typename... Rest>
+	struct CTypeListConcat<CTypeList<A...>, CTypeList<B...>, Rest...>
+		: CTypeListConcat<CTypeList<A..., B...>, Rest...>
+	{};
+
+	template <typename... Ls>
+	using TConcatTypeList = typename CTypeListConcat<Ls...>::TType;
+
+	template <std::size_t Idx, typename TypeList>
+	struct CTypeListAt;
+
+	template <std::size_t Idx, typename... Ts>
+	struct CTypeListAt<Idx, CTypeList<Ts...>>
+	{
+		using TType = Ts...[Idx];   // C++26 pack indexing
+	};
+
+	template <std::size_t Idx, typename TypeList>
+	using TTypeListAt = typename CTypeListAt<Idx, TypeList>::TType;
+
+	template <std::size_t Idx, typename TypeList>
+	constexpr TTypeListAt<Idx, TypeList> TypeListAt(TypeList)
+	{
+		return {};
+	}
+
+	template<typename... Types>
+	consteval size_t TypeListSize(CTypeList<Types...>)
+	{
+		return sizeof...(Types);
+	}
+
 	/*
 	 * ####################################
 	 * resource definition
@@ -34,34 +90,35 @@ namespace Meta
 		static constexpr std::meta::info MEMBER_INFO = Member;
 		static constexpr EResourceAccessMode ACCESS_MODE = Mode;
 
-		// Calculates a hash code based on "ClassName::memberName" using FNV-1a.
-		// Stable across TUs. Does NOT include access mode — the hash identifies the resource,
-		// the mode is handled separately via builder.rw() / builder.ro().
-		static consteval size_t ComputeHash()
+		// Calculates a hash code based on "ClassName::memberName" using FNV-1a (64-bit).
+		// See more about FNV-1a: https://en.wikipedia.org/wiki/Fowler%E2%80%93Noll%E2%80%93Vo_hash_function
+		static consteval uint64_t ComputeHash()
 		{
 			constexpr std::string_view cls = std::meta::identifier_of(std::meta::parent_of(Member));
 			constexpr std::string_view name = std::meta::identifier_of(Member);
-			size_t h = 14695981039346656037ULL;
+			constexpr uint64_t offsetBasis = 14695981039346656037ULL;
+			constexpr uint64_t prime = 1099511628211ULL;
+			uint64_t hash = offsetBasis;
 			for (const char c : cls)
 			{
-				h ^= static_cast<unsigned char>(c);
-				h *= 1099511628211ULL;
+				hash ^= static_cast<unsigned char>(c);
+				hash *= prime;
 			}
-			h ^= ':';
-			h *= 1099511628211ULL;
-			h ^= ':';
-			h *= 1099511628211ULL;
+			hash ^= static_cast<unsigned char>(':');
+			hash *= prime;
+			hash ^= static_cast<unsigned char>(':');
+			hash *= prime;
 			for (const char c : name)
 			{
-				h ^= static_cast<unsigned char>(c);
-				h *= 1099511628211ULL;
+				hash ^= static_cast<unsigned char>(c);
+				hash *= prime;
 			}
-			return h;
+			return hash;
 		}
 
-		static constexpr size_t HASH = ComputeHash();
+		static constexpr uint64_t HASH = ComputeHash();
 
-		static constexpr size_t GetHashCode()
+		static constexpr uint64_t GetHashCode()
 		{
 			return HASH;
 		}
@@ -86,7 +143,7 @@ namespace Meta
 	{
 		{ T::MEMBER_INFO } -> std::convertible_to<std::meta::info>;
 		{ T::ACCESS_MODE } -> std::convertible_to<EResourceAccessMode>;
-		{ T::GetHashCode() } -> std::convertible_to<size_t>;
+		{ T::GetHashCode() } -> std::convertible_to<uint64_t>;
 	};
 
 	/*
@@ -128,7 +185,7 @@ namespace Meta
 	template <typename... Ts>
 	struct CFilteredUniqueTypeList
 	{
-		using TTypes = std::tuple<Ts...>;
+		using TTypes = CTypeList<Ts...>;
 
 		template <typename T>
 		static constexpr bool CONTAINS = (std::is_same_v<T, Ts> || ...);
@@ -176,7 +233,7 @@ namespace Meta
 	 */
 	template <typename T, typename U>
 	concept exist_write_access = resource_access<T> && resource_access<U>
-		&& (T::MEMBER_INFO == U::MEMBER_INFO)
+		&& T::MEMBER_INFO == U::MEMBER_INFO
 		&& T::ACCESS_MODE == EResourceAccessMode::READ
 		&& U::ACCESS_MODE == EResourceAccessMode::WRITE;
 
@@ -188,7 +245,7 @@ namespace Meta
 	template <resource_access... Filtered>
 	struct CFilteredResourceTypeList
 	{
-		using TTypes = std::tuple<Filtered...>;
+		using TTypes = CTypeList<Filtered...>;
 
 		template <resource_access T, resource_access... Unfiltered>
 		static constexpr bool EXIST_WRITE = (exist_write_access<T, Unfiltered> || ...);
@@ -200,7 +257,7 @@ namespace Meta
 		                                           CFilteredResourceTypeList<Filtered...>,
 		                                           CFilteredResourceTypeList<T, Filtered...>>;
 
-		static constexpr TTypes GetTypesTuple()
+		static constexpr TTypes GetTypeList()
 		{
 			return TTypes{};
 		}
@@ -210,18 +267,18 @@ namespace Meta
 	struct CResourceTypeList;
 
 	template <resource_access... Unfiltered>
-	struct CResourceTypeList<std::tuple<Unfiltered...>>
+	struct CResourceTypeList<CTypeList<Unfiltered...>>
 	{
 		// base type, no Ts left
 		using TFilter = CFilteredResourceTypeList<>;
 	};
 
 	template <resource_access... Unfiltered, resource_access T, resource_access... Ts>
-	struct CResourceTypeList<std::tuple<Unfiltered...>, T, Ts...>
+	struct CResourceTypeList<CTypeList<Unfiltered...>, T, Ts...>
 	{
 		// reduce CResourceTypeList<...> by T and check if T should be appended to CFilteredResourceTypeList
-		// chain std::tuple<Unfiltered...> through all variations
-		using TFilter = typename CResourceTypeList<std::tuple<Unfiltered...>, Ts...>::TFilter
+		// chain CTypeList<Unfiltered...> through all variations
+		using TFilter = typename CResourceTypeList<CTypeList<Unfiltered...>, Ts...>::TFilter
 		::template TAppendFiltered<T, Unfiltered...>;
 	};
 
@@ -231,7 +288,7 @@ namespace Meta
 	 * \tparam Ts List of resources to check
 	 */
 	template <resource_access... Ts>
-	using TResourceTypes = typename CResourceTypeList<std::tuple<Ts...>, Ts...>::TFilter;
+	using TResourceTypes = typename CResourceTypeList<CTypeList<Ts...>, Ts...>::TFilter;
 
 	// helper for failed asserts, compiler prints type T
 	template <typename T>
@@ -255,16 +312,16 @@ namespace Meta
 		using TTypes = typename TUniqueTypes<Resources...>::TTypes;
 
 		/**
-		 * \brief Checks the given Resource and returns CResourceAccess types wrapped in a tuple.
+		 * \brief Checks the given Resource and returns CResourceAccess types wrapped in a type list.
 		 * \tparam Resource CMethodResources or CResourceAccess
-		 * \return std::tuple<Resource> or std::tuple<Resources...>
+		 * \return CTypeList<Resource> or CTypeList<Resources...>
 		 */
 		template <typename Resource>
 		static constexpr auto GetResource()
 		{
 			// we have a CResourceAccess type
 			if constexpr (resource_access<Resource>)
-				return std::tuple<Resource>();
+				return CTypeList<Resource>();
 			// we have a CMethodResources type and have to get the resources recursively
 			else if constexpr (is_method_resource<Resource>)
 				return Resource::GetResources();
@@ -275,11 +332,11 @@ namespace Meta
 		/**
 		 * \brief Retrieves all resources as resource_access types.
 		 *        It may have duplicates and/or read and write access for the same resource listed.
-		 * \return std::tuple<Resources...>
+		 * \return CTypeList<Resources...>
 		 */
 		static constexpr auto GetResources()
 		{
-			return std::tuple_cat(GetResource<Resources>()...);
+			return TConcatTypeList<decltype(GetResource<Resources>())...>{};
 		}
 
 		/**
@@ -288,19 +345,19 @@ namespace Meta
 		 * \return CFilteredResourceTypeList<FilteredResources...>
 		 */
 		template <typename... UnfilteredResources>
-		static constexpr auto FilterResources(std::tuple<UnfilteredResources...>)
+		static constexpr auto FilterResources(CTypeList<UnfilteredResources...>)
 		{
 			return TResourceTypes<UnfilteredResources...>();
 		}
 
 		/**
 		 * \brief Retrieves the filtered resource list for building the execution graph.
-		 * \return std::tuple<Resources...>
+		 * \return CTypeList<Resources...>
 		 */
 		static constexpr auto GetFilteredResources()
 		{
 			// CFilteredResourceTypeList<Resources...>::TTypes()
-			return FilterResources(GetResources()).GetTypesTuple();
+			return FilterResources(GetResources()).GetTypeList();
 		}
 	};
 
@@ -311,7 +368,7 @@ namespace Meta
 	template <method_resources... MethodAnnotations>
 	struct CMethodResourcesList
 	{
-		using TMethodResources = std::tuple<MethodAnnotations...>;
+		using TMethodResources = CTypeList<MethodAnnotations...>;
 	};
 
 	template <typename List, method_resources... MethodAnnotations>
@@ -367,14 +424,14 @@ namespace Meta
 	template <std::meta::info Method>
 	consteval std::meta::info method_resources_type_of()
 	{
-		for (auto annot : std::meta::annotations_of(Method))
+		for (const auto& annotation : std::meta::annotations_of(Method))
 		{
-			const auto type = std::meta::remove_cv(std::meta::type_of(annot));
+			const auto annotationType = std::meta::remove_cv(std::meta::type_of(annotation));
 			// template_arguments_of is non-empty only for template specializations;
 			// guards against calling template_of on non-template types.
-			if (!std::meta::template_arguments_of(type).empty()
-				&& std::meta::template_of(type) == ^^CMethodResources)
-				return type;
+			if (!std::meta::template_arguments_of(annotationType).empty()
+				&& std::meta::template_of(annotationType) == ^^CMethodResources)
+				return annotationType;
 		}
 		throw "method_resources_type_of: No CMethodResources annotation found on method";
 	}
@@ -392,44 +449,44 @@ namespace Meta
 	* ####################################
 	*/
 
-	template <typename T, typename Tuple>
-	struct CTupleContains;
+	template <typename T, typename List>
+	struct CListContains;
 
 	template <typename T, typename... Ts>
-	struct CTupleContains<T, std::tuple<Ts...>>
+	struct CListContains<T, CTypeList<Ts...>>
 		: std::bool_constant<(std::same_as<T, Ts> || ...)>
 	{};
 
-	template <typename T, typename Tuple>
+	template <typename T, typename List>
 	consteval void CheckExistsInRight()
 	{
-		if constexpr (!CTupleContains<T, Tuple>::value)
+		if constexpr (!CListContains<T, List>::value)
 		{
 			static_assert(bAlwaysFalse<T>,
 			              "Resource exists in left resource list but not in right resource list");
 		}
 	}
 
-	template <typename T, typename Tuple>
+	template <typename T, typename List>
 	consteval void CheckExistsInLeft()
 	{
-		if constexpr (!CTupleContains<T, Tuple>::value)
+		if constexpr (!CListContains<T, List>::value)
 		{
 			static_assert(bAlwaysFalse<T>,
 			              "Resource exists in right resource list but not in left resource list");
 		}
 	}
 
-	template <typename LeftTuple, typename RightTuple>
-	struct CTupleSameTypes;
+	template <typename LeftList, typename RightList>
+	struct CListSameTypes;
 
 	template <typename... Lefts, typename... Rights>
-	struct CTupleSameTypes<std::tuple<Lefts...>, std::tuple<Rights...>>
+	struct CListSameTypes<CTypeList<Lefts...>, CTypeList<Rights...>>
 	{
 		static consteval bool Check()
 		{
-			(CheckExistsInRight<Lefts, std::tuple<Rights...>>(), ...);
-			(CheckExistsInLeft<Rights, std::tuple<Lefts...>>(), ...);
+			(CheckExistsInRight<Lefts, CTypeList<Rights...>>(), ...);
+			(CheckExistsInLeft<Rights, CTypeList<Lefts...>>(), ...);
 
 			return true;
 		}
@@ -448,12 +505,12 @@ namespace Meta
 		CMethodResources<ResourcesLeft...>,
 		CMethodResources<ResourcesRight...>)
 	{
-		using LeftTuple =
+		using LeftList =
 			decltype(CMethodResources<ResourcesLeft...>::GetFilteredResources());
 
-		using RightTuple =
+		using RightList =
 			decltype(CMethodResources<ResourcesRight...>::GetFilteredResources());
 
-		return CTupleSameTypes<LeftTuple, RightTuple>::bValue;
+		return CListSameTypes<LeftList, RightList>::bValue;
 	}
 }

@@ -1,7 +1,6 @@
 #pragma once
 #include <any>
 #include <functional>
-#include <tuple>
 #include <utility>
 
 #include <../include/Meta.hpp>
@@ -65,7 +64,7 @@ namespace Meta
 	class CTask final : public ITask
 	{
 	public:
-		using TResources = std::tuple<MethodAnnotations...>;
+		using TResources = CTypeList<MethodAnnotations...>;
 		using TTraits = TSchedulerTraits;
 		using TBits = TSchedulerBits;
 
@@ -135,51 +134,51 @@ namespace Meta
 
 	private:
 		static constexpr auto RESOURCES = TResources{};
-		static constexpr auto NUM_RESOURCES = std::tuple_size_v<TResources>;
+		static constexpr auto NUM_RESOURCES = TypeListSize(TResources{});
 
 		// Helper function to get a tuple element by runtime index
-		template <std::size_t Idx>
-		static std::any GetResourceElementAt(const size_t idx);
+		template <size_t Idx>
+		static std::any GetResourceElementAt(size_t idx);
 		// Base case: if index doesn't match any of the tuple indices
-		template <std::size_t Idx>
+		template <size_t Idx>
 		static std::any GetResourceElementAt(std::index_sequence<>);
 		// Recursive helper to iterate over the tuple
-		template <std::size_t... Idx>
+		template <size_t... Idx>
 		static std::any GetResourceElementAt(size_t idx, std::index_sequence<Idx...>);
 
 		// concatenates all filtered resources into one tuple
 		static constexpr auto ConcatAllResources();
 		//
 		template <method_or_member_resources ... Resources>
-		static constexpr auto UniqueResources(std::tuple<Resources...>);
+		static constexpr auto UniqueResources(CTypeList<Resources...>);
 		// filters out duplicates
 		template <method_or_member_resources... UnfilteredResources>
-		static constexpr auto FilterResources(std::tuple<UnfilteredResources...>);
+		static constexpr auto FilterResources(CTypeList<UnfilteredResources...>);
 	};
 
 	template <method_resources ... MethodAnnotations>
-	template <std::size_t Idx>
+	template <size_t Idx>
 	std::any CTask<MethodAnnotations...>::GetResourceElementAt(const size_t idx)
 	{
 		if (idx == Idx)
-			return std::get<Idx>(RESOURCES); // Return the element wrapped in std::any
+			return Meta::TypeListAt<Idx>(RESOURCES); // Return the element wrapped in std::any
 		return {};
 		// Default to an empty std::any if not the correct index
 	}
 
 	template <method_resources ... MethodAnnotations>
-	template <std::size_t Idx>
+	template <size_t Idx>
 	std::any CTask<MethodAnnotations...>::GetResourceElementAt(std::index_sequence<>)
 	{
 		return {}; // Return empty std::any if no valid index is found
 	}
 
 	template <method_resources ... MethodAnnotations>
-	template <std::size_t... Idx>
+	template <size_t... Idx>
 	std::any CTask<MethodAnnotations...>::GetResourceElementAt(size_t idx, std::index_sequence<Idx...>)
 	{
 		std::any result{};
-		((result = idx == Idx ? std::get<Idx>(RESOURCES) : result), ...); // Runtime index dispatch
+		((result = idx == Idx ? Meta::TypeListAt<Idx>(RESOURCES) : result), ...); // Runtime index dispatch
 		return result;
 	}
 
@@ -192,22 +191,22 @@ namespace Meta
 	template <method_resources ... MethodAnnotations>
 	constexpr auto CTask<MethodAnnotations...>::ConcatAllResources()
 	{
-		// each MethodAnnotations::GetFilteredResources() returns a tuple of the filtered out resources
-		return std::tuple_cat(MethodAnnotations::GetFilteredResources()...);
+		// each MethodAnnotations::GetFilteredResources() returns a type list of the filtered out resources
+		return Meta::TConcatTypeList<decltype(MethodAnnotations::GetFilteredResources())...>{};
 	}
 
 	template <method_resources ... MethodAnnotations>
 	template <method_or_member_resources ... Resources>
-	constexpr auto CTask<MethodAnnotations...>::UniqueResources(std::tuple<Resources...>)
+	constexpr auto CTask<MethodAnnotations...>::UniqueResources(CTypeList<Resources...>)
 	{
-		// std::tuple<Ts...>
+		// CTypeList<Ts...>
 		using TUnique = typename TUniqueTypes<Resources...>::TTypes;
 		return TUnique{};
 	}
 
 	template <method_resources ... MethodAnnotations>
 	template <method_or_member_resources ... UnfilteredResources>
-	constexpr auto CTask<MethodAnnotations...>::FilterResources(std::tuple<UnfilteredResources...>)
+	constexpr auto CTask<MethodAnnotations...>::FilterResources(CTypeList<UnfilteredResources...>)
 	{
 		using TMethodResources = CMethodResources<UnfilteredResources...>;
 		return TMethodResources::GetFilteredResources();
