@@ -18,7 +18,7 @@ public:
 		using TVirtualMethod = Meta::CMethodResources<IFooBar::CMeta::TFooBarNum<TMode::READ>>;
 	};
 
-	~CBarFoo() override;
+	~CBarFoo() override = default;
 
 	[[=CMeta::TAbstractMethod{}]]
 	int AbstractMethod() override

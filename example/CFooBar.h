@@ -17,10 +17,10 @@ public:
 		// Method definitions
 		using TAbstractMethod = Meta::CMethodResources<IFooBar::CMeta::TFooBarNum<TMode::READ>>;
 		using TVirtualMethod = Meta::CMethodResources<TOtherFooBarNum<TMode::WRITE>,
-		                                                    IFooBar::CMeta::TFooBarNum<TMode::READ>>;
+		                                              IFooBar::CMeta::TFooBarNum<TMode::READ>>;
 	};
 
-	~CFooBar() override;
+	~CFooBar() override = default;
 
 	[[=CMeta::TAbstractMethod{}]]
 	int AbstractMethod() override
