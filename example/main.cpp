@@ -8,7 +8,6 @@
  * function to check on used resources.
  */
 
-#include <any>
 #include <functional>
 #include <iostream>
 #include <Meta.hpp>
@@ -18,6 +17,7 @@
 
 #include "MetaResourceList.h"
 #include "MetaTask.hpp"
+#include "MetaThreadPool.hpp"
 
 int main()
 {
@@ -83,11 +83,12 @@ int main()
 	                                             TSomeStringWrite,
 	                                             TAnotherStringWrite>>);
 	static_assert(std::is_same_v<decltype(IFooBar::CMeta::TAbstractMethod::GetFilteredResources()),
-	                             Meta::CTypeList<TFooBarNumRead,
-	                                             TBarFooNumRead>>);
+	                             Meta::CTypeList<TBarFooNumRead,
+	                                             TFooBarNumWrite>>);
 	static_assert(std::is_same_v<decltype(IFooBar::CMeta::TVirtualMethod::GetFilteredResources()),
 	                             Meta::CTypeList<TOtherFooBarNumWrite,
-	                                             TFooBarNumWrite>>);
+	                                             TFooBarNumRead,
+	                                             TFooBarNumRead>>);
 	// check recursion (by mixing a CMethodResources' param pack with a CMethodResources and a CMemberResourceAccess)
 	using TRecursiveMethodResources = Meta::CMethodResources<TSomeMethodResources, TSomeStringRead>;
 	static_assert(std::is_same_v<decltype(TRecursiveMethodResources::GetResources()),
@@ -258,24 +259,22 @@ int main()
 	using TTaskE = Meta::CTask<Meta::Foo::MMethodA, Meta::Foo::MMethodB, Meta::Foo::MMethodC>;
 	auto taskE = std::make_shared<TTaskE>(std::move(funE));
 
-	// Add tasks to our scheduler queue and task list
+	// Add tasks to our task list
 	// Conflicts:
 	//   - taskA and taskB, because funA wants to read Bar::someString while funB tries to write it
 	//   - taskE has conflicts with taskA, taskB and taskC, with write access to:
 	//       Foo::number, Bar::someNumber, Bar::anotherString, Bar::someString
 	//   - Task D has no conflicts and can run in parallel with all tasks
-	std::queue<std::shared_ptr<Meta::ITask>> schedulerTaskQueue;
-	schedulerTaskQueue.push(taskA);
-	schedulerTaskQueue.push(taskB);
-	schedulerTaskQueue.push(taskC);
-	schedulerTaskQueue.push(taskD);
-	schedulerTaskQueue.push(taskE);
 	std::vector<std::shared_ptr<Meta::ITask>> tasks;
 	tasks.push_back(taskA);
 	tasks.push_back(taskB);
 	tasks.push_back(taskC);
 	tasks.push_back(taskD);
 	tasks.push_back(taskE);
+
+	// One pool is shared across every Execute() call in this process.
+	// It is owned here in main() and injected into the scheduler by reference
+	Meta::CMetaThreadPool pool;
 
 	// Schedule tasks
 	// Task A and B execution shall not overlap, since they have a conflicting resource
@@ -286,7 +285,7 @@ int main()
 	// Now execute the schedule
 	std::cout << "" << std::endl;
 	std::cout << "Executing tasks:" << std::endl;
-	Meta::CScheduler::Execute(schedule, tasksSpan, []
+	Meta::CScheduler::Execute(pool, schedule, tasksSpan, []
 	{
 		return true;
 	});
@@ -396,7 +395,7 @@ int main()
 
 		// Execute the schedule. With empty parent lists, both worker lambdas skip the parent-wait loop
 		// and call DoTask() immediately on separate threads. The two "running" lines may print in either order.
-		Meta::CScheduler::Execute(sched, view, []
+		Meta::CScheduler::Execute(pool, sched, view, []
 		{
 			return true;
 		});
@@ -448,7 +447,7 @@ int main()
 
 		// Execute. The low-prio worker waits on the high-prio future before calling DoTask(),
 		// so the two "running" lines appear in fixed order: high first, then low.
-		Meta::CScheduler::Execute(sched, view, []
+		Meta::CScheduler::Execute(pool, sched, view, []
 		{
 			return true;
 		});

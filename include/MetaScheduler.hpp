@@ -1,9 +1,11 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bitset>
 #include <concepts>
 #include <cstdint>
+#include <functional>
 #include <future>
 #include <memory>
 #include <Meta.hpp>
@@ -11,6 +13,8 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#include "IMetaThreadPool.hpp"
 
 namespace Meta
 {
@@ -229,79 +233,103 @@ namespace Meta
 		/**
 		 * \brief Build a dependency schedule from a queue of task handles.
 		 *        Tasks are sorted by priority (descending, stable);
-		 *        each task records the prior tasks in the schedule it conflicts with as its parents.
-		 *        Transitive edges are kept on purpose -- the executor waits on parent futures
-		 *        and redundant edges are cheap, while transitive reduction is O(n³).
+		 *        each task records its DIRECT predecessors, which is the most recent prior task in the schedule
+		 *        that touches each method bit in the current task's conflict mask.
+		 *
+		 *        We do not emit transitive edges. For any method bit B,
+		 *        only the most-recent writer of B can be reached "first" by a depending task;
+		 *        any older writer of B is already a transitive ancestor of that most-recent writer,
+		 *        so an explicit edge to it would be redundant. This keeps parent lists bounded
+		 *        by popcount(conflictMask) rather than growing with the schedule,
+		 *        and the build itself runs in O(n * count).
 		 */
 		template <scheduler_task_ptr TaskPtr>
 		static TSchedule Schedule(std::span<const TaskPtr> tasks)
 		{
 			const size_t numTasks = tasks.size();
 
+			TSchedule schedule;
+			schedule.reserve(numTasks);
+			if (numTasks == 0)
+				return schedule;
+
 			// Step 1: build an index permutation that visits the input in priority-descending order.
 			// We sort indices instead of moving the task handles so the caller's storage stays untouched
 			// and so we can still reference the original positions in CScheduledTask.
-			std::vector<size_t> order(numTasks);
+			std::vector<size_t> orderedTaskIndices(numTasks);
 			for (size_t idx = 0; idx < numTasks; ++idx)
-				order[idx] = idx;
+				orderedTaskIndices[idx] = idx;
 
 			// stable_sort preserves submission order between equal-priority tasks.
 			// This matters for fairness: two equally critical packets stay in arrival order,
 			// which is what the game loop expects.
-			std::stable_sort(order.begin(), order.end(),
+			std::stable_sort(orderedTaskIndices.begin(), orderedTaskIndices.end(),
 			                 [&](size_t lhs, size_t rhs) -> bool
 			                 {
 				                 return tasks[lhs]->GetPriority() > tasks[rhs]->GetPriority();
 			                 });
 
-			// Step 2: walk the sorted order and emit a CScheduledTask for each task.
-			// The schedule grows in topological order by construction:
-			// every parent we ever record was emitted earlier in this loop.
-			TSchedule schedule;
-			schedule.reserve(numTasks);
+			// Step 2: per-method-bit "last writer" tracking.
+			// count is fixed at compile time as the bitset width; we can read it from any task.
+			// Sentinel K_NO_WRITER marks bits that no scheduled task has touched yet.
+			constexpr size_t K_NO_WRITER = SIZE_MAX;
+			const size_t count = tasks[orderedTaskIndices.front()]->GetMethodMask().size();
+			std::vector<size_t> lastWriter(count, K_NO_WRITER);
 
-			for (size_t srcIdx : order)
+			// Scratch buffer reused across iterations to avoid reallocation churn.
+			std::vector<size_t> parents;
+
+			for (const size_t srcIdx : orderedTaskIndices)
 			{
-				// The current task's compile-time CONFLICT_MASK has bit B set
-				// when this task conflicts with the B-th registered method.
-				const auto& taskConflict = tasks[srcIdx]->GetConflictMask();
+				const auto& taskConflictMask = tasks[srcIdx]->GetConflictMask();
+				const auto& taskMethodMask = tasks[srcIdx]->GetMethodMask();
 
-				// Scan everything already in the schedule.
-				// A previously-emitted task is a parent of the current one
-				// exactly when its METHOD bits overlap with our CONFLICT bits;
-				// that is precisely the runtime question we precomputed the matrix to answer in O(1).
-				std::vector<size_t> parents;
-				for (size_t scheduleIndex = 0; scheduleIndex < schedule.size(); ++scheduleIndex)
+				parents.clear();
+
+				// Collect the most-recent writer for every conflict bit this task carries.
+				for (size_t bit = 0; bit < count; ++bit)
 				{
-					const size_t prevSrc = schedule[scheduleIndex].inputIndex;
-					// (conflictMask & methodMask).any()
-					// -> a single bitset AND plus zero-check.
-					if ((taskConflict & tasks[prevSrc]->GetMethodMask()).any())
-						parents.push_back(scheduleIndex);
+					if (!taskConflictMask.test(bit))
+						continue;
+					const size_t writer = lastWriter[bit];
+					if (writer != K_NO_WRITER)
+						parents.push_back(writer);
 				}
 
-				// Note: we deliberately keep transitive edges.
-				// If A -> B and B -> C, we also record A -> C when the masks overlap.
-				// Removing those would cost O(n^3); leaving them in costs an extra wait()
-				// on an already-completed future, which is free.
-				schedule.push_back(CScheduledTask{srcIdx, std::move(parents)});
+				// A single prior task may be the last writer of multiple bits we conflict on.
+				// Sort + unique keeps the parent list minimal.
+				std::sort(parents.begin(), parents.end());
+				parents.erase(std::unique(parents.begin(), parents.end()), parents.end());
+
+				const size_t newScheduleIndex = schedule.size();
+				schedule.push_back(CScheduledTask{srcIdx, parents});
+
+				// Bump lastWriter for every method bit this task writes/owns,
+				// so future tasks that conflict on those bits will see us as their parent.
+				for (size_t bit = 0; bit < count; ++bit)
+					if (taskMethodMask.test(bit))
+						lastWriter[bit] = newScheduleIndex;
 			}
 
 			return schedule;
 		}
 
 		/**
-		 * \brief Execute a previously built schedule.
+		 * \brief Execute a previously built schedule WITHOUT a thread pool.
 		 *        Each task starts on a fresh std::async thread but waits on the futures of its parent tasks
 		 *        before invoking DoTask(). Blocks until every task in the schedule has finished.
 		 *
-		 * \tparam ShouldContinueFn nullary callable returning bool; called inside each worker
-		 *                          before executing the task body; lets the caller abort mid-tick.
+		 *        Prefer the pool-driven Execute() overload when the caller already owns a thread pool;
+		 *        this overload exists for callers without one and pays thread-creation cost per task.
+		 *
+		 * \tparam ShouldContinueFn nullary callable returning bool;
+		 *                          called inside each worker before executing the task body;
+		 *                          lets the caller abort mid-tick.
 		 */
 		template <scheduler_task_ptr TaskPtr, typename ShouldContinueFn>
-		static void Execute(const TSchedule& schedule,
-		                    std::span<const TaskPtr> tasks,
-		                    ShouldContinueFn&& is_running_fn)
+		static void ExecuteAsync(const TSchedule& schedule,
+		                         std::span<const TaskPtr> tasks,
+		                         ShouldContinueFn&& is_running_fn)
 		{
 			using TFuture = std::future<void>;
 			using TFuturePtr = std::shared_ptr<TFuture>;
@@ -372,14 +400,89 @@ namespace Meta
 		}
 
 		/**
-		 * \brief Convenience helper: build then execute.
+		 * \brief Execute a previously built schedule using an externally-owned thread pool.
+		 *        The main thread drives submission in topological order:
+		 *        it waits on the completion flag of each task's parents inline,
+		 *        then calls pool.RunTask() to submit the task body.
+		 *        Worker lambdas themselves never block on dependencies,
+		 *        so a fixed-size pool cannot deadlock regardless of DAG width.
+		 *
+		 *        Completion is tracked with one atomic<bool> per scheduled task,
+		 *        allocated as a single contiguous array.
+		 *        This replaces the per-task std::future / std::packaged_task pair,
+		 *        which required a heap allocation per submission for the shared state.
+		 *        atomic<bool>::wait / notify_all uses the same underlying futex primitive as std::future
+		 *        but without the per-task allocation.
+		 *
+		 *        Blocks until every task in the schedule has finished.
+		 *        Cooperative cancellation is checked once per task on the main thread before submission (is_running_fn)
+		 *        cancelled slots are marked done immediately so dependent children pass through.
+		 *
+		 * \tparam ShouldContinueFn nullary callable returning bool; lets the caller abort the tick.
+		 */
+		template <scheduler_task_ptr TaskPtr, typename ShouldContinueFn>
+		static void Execute(IMetaThreadPool& pool,
+		                    const TSchedule& schedule,
+		                    std::span<const TaskPtr> tasks,
+		                    ShouldContinueFn&& is_running_fn)
+		{
+			const size_t scheduleSize = schedule.size();
+			if (scheduleSize == 0)
+				return;
+
+			// One contiguous allocation for all completion flags,
+			// instead of N heap allocations behind N std::future shared states.
+			// atomic<bool> is neither movable nor copyable, so std::vector cannot hold it directly;
+			// a unique_ptr to a raw array works,
+			// because array new value-initialises each element (false) without per-element copy/move.
+			const std::unique_ptr<std::atomic<bool>[]> tasksDone(new std::atomic<bool>[scheduleSize]());
+
+			for (size_t scheduleIdx = 0; scheduleIdx < scheduleSize; ++scheduleIdx)
+			{
+				const auto& [taskIdx, parents] = schedule[scheduleIdx];
+
+				// Block here on every direct parent. Because the schedule is topologically ordered,
+				// every parent index is < schedule index and has already had its slot allocated;
+				// atomic<bool>::wait(false) returns immediately if the flag is already true.
+				for (const size_t parentIdx : parents)
+					tasksDone[parentIdx].wait(false, std::memory_order_acquire);
+
+				// Cooperative cancellation: check after parents are done so partial fences hold,
+				// but skip the task body and mark this slot done so children can proceed.
+				if (!is_running_fn()) [[unlikely]]
+				{
+					tasksDone[scheduleIdx].store(true, std::memory_order_release);
+					tasksDone[scheduleIdx].notify_all();
+					continue;
+				}
+
+				TaskPtr taskHandle = tasks[taskIdx];
+				std::atomic<bool>* doneFlag = &tasksDone[scheduleIdx];
+				pool.RunTask([taskHandle, doneFlag]
+				{
+					taskHandle->DoTask();
+					// Publish completion: release the task's side-effects to anyone waiting,
+					// then wake every waiter
+					doneFlag->store(true, std::memory_order_release);
+					doneFlag->notify_all();
+				});
+			}
+
+			// Tick barrier: do not return until every submitted task has finished.
+			// The next tick must start from a quiescent state, matching ExecuteAsync's contract.
+			for (size_t scheduleIdx = 0; scheduleIdx < scheduleSize; ++scheduleIdx)
+				tasksDone[scheduleIdx].wait(false, std::memory_order_acquire);
+		}
+
+		/**
+		 * \brief Convenience helper: build then execute using the supplied pool.
 		 *        The default isRunning check always returns true.
 		 */
 		template <scheduler_task_ptr TaskPtr>
-		static void OrderAndExecute(std::span<const TaskPtr> tasks)
+		static void OrderAndExecute(IMetaThreadPool& pool, std::span<const TaskPtr> tasks)
 		{
 			const TSchedule schedule = Schedule<TaskPtr>(tasks);
-			Execute<TaskPtr>(schedule, tasks, [] -> bool
+			Execute<TaskPtr>(pool, schedule, tasks, [] -> bool
 			{
 				return true;
 			});
