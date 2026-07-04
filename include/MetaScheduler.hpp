@@ -487,5 +487,19 @@ namespace Meta
 				return true;
 			});
 		}
+
+		/**
+		 * \brief Convenience helper: build then execute using the supplied pool.
+		 *        The default isRunning check always returns true.
+		 */
+		template <scheduler_task_ptr TaskPtr>
+		static void OrderAndExecuteAsync(std::span<const TaskPtr> tasks)
+		{
+			const TSchedule schedule = Schedule<TaskPtr>(tasks);
+			ExecuteAsync<TaskPtr>(schedule, tasks, [] -> bool
+			{
+				return true;
+			});
+		}
 	};
 }

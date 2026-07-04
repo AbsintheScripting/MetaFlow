@@ -197,9 +197,12 @@ and callers are free to add their own constants in between without modifying the
 
 Feed a span of task handles into `Meta::CScheduler::Schedule` to obtain a `Meta::TSchedule`,
 a vector where each entry names a task and the indices of the previously-scheduled entries it must wait for.
-Pass the same span and the schedule into `Meta::CScheduler::Execute` to run everything with `std::async`.
+Pass the same span and the schedule into `Meta::CScheduler::ExecuteAsync` to run everything with `std::async`.
 Workers block on their parent futures and `Execute` blocks until the whole tick is done,
-so a normal game loop just calls it once per tick.
+so a normal game loop just calls it once per tick.  
+And if you care about performance, you can use a thread pool which implements the `Meta::IMetaThreadPool` interface.
+MetaFlow comes with two thread pool implementations: `Meta::CMetaLockFreeThreadPool` and `Meta::CMetaThreadPool`.
+You can see a comparison of the two in the next chapter.
 
 ```cpp
 #include <MetaScheduler.hpp>
@@ -207,12 +210,15 @@ so a normal game loop just calls it once per tick.
 std::vector<std::shared_ptr<Meta::ITask>> tasks = { taskA, taskB };
 std::span<const std::shared_ptr<Meta::ITask>> view{tasks};
 
-// Phase 1: build the dependency schedule (O(n² / 64) bitset ANDs).
+const size_t workerCount = std::thread::hardware_concurrency();
+Meta::CMetaLockFreeThreadPool pool(workerCount);
+
+// Phase 1: build the dependency schedule (O(n * count) with count = number of registered methods).
 const Meta::TSchedule schedule = Meta::CScheduler::Schedule(view);
 
 // Phase 2: execute. The last argument is a `should-continue?` predicate
 // that the workers re-check before invoking the task body, useful for graceful shutdown.
-Meta::CScheduler::Execute(schedule, view, []{ return true; });
+Meta::CScheduler::Execute(pool, schedule, view, []{ return true; });
 ```
 
 For one-shot use, `Meta::CScheduler::OrderAndExecute(view)` performs both phases in a single call.
@@ -223,6 +229,29 @@ like a raw `Meta::ITask*`, `std::shared_ptr<Meta::ITask>`,
 or your own packet wrapper that forwards those calls to an embedded task.
 
 See the [example](example/) folder for a fuller, multi-task scenario including priority demonstrations.
+
+## Thread Pool
+
+Task execution runs through an integrated thread pool (`Meta::IMetaThreadPool`) that ships with MetaFlow 
+— it is part of the core library, not an external dependency.
+The scheduler submits resolved subtasks to the pool,
+where a fixed set of worker threads picks up work from an internal queue
+and re-checks a shutdown predicate before each task.
+
+Two implementations are provided:
+- **`MetaThreadPool`** (mutex-based) — simple and predictable; good default.
+- **`MetaLockFreeThreadPool`** (lock-free ring buffer, MPMC)
+  — lower latency for large batches of small tasks under contention.
+
+Benchmark results against **16 workers**, Release build (`g++-16`, `-O3 -march=native`):
+
+| Scenario                          | Mutex Pool |               Lock-Free Pool |
+|-----------------------------------|-----------:|-----------------------------:|
+| 3,000 tasks (A,B,C) — total time  |   ~8.19 ms |  **~1.73 ms** (~4.7× faster) |
+| 70,000 tasks (A–E) — total time   | ~166.55 ms | **~42.59 ms** (~3.9× faster) |
+
+The lock-free pool shines in high-throughput scenarios by eliminating mutex contention on the task queue;
+the mutex pool remains a solid choice when simplicity and predictability matter more than raw latency.
 
 ## Annotations
 This project uses my open-source [C++ code style](https://gist.github.com/AbsintheScripting/4f2be73c91fc49fc6bc2cefbb2a52895).
