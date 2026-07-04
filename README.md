@@ -2,16 +2,18 @@
 [![C++26](https://img.shields.io/badge/dialect-C%2B%2B26-blue)](https://en.cppreference.com/w/cpp/26)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-### A Compile-Time Resource Management System and Task Scheduler
+### A Compile-Time Resource Management System for Task Scheduling and Parallel Execution
 
-This project provides a header-only solution for a compile-time reflection system designed for resource management,
-together with a matching task scheduler that uses the reflected information to order parallel work without conflicts.  
+MetaFlow is a header-only C++26 library with three integrated components:
+a compile-time resource annotation system, a conflict-aware task scheduler,
+and a lock-free thread pool — everything you need to run parallel work safely without locks.  
 You annotate read/write access on class members,
-and C++26 reflection turns those annotations into a compile-time conflict matrix.
-The scheduler uses it to build a per-tick dependency list in O(n² / 64) bitset operations,
-so your multi-threaded system doesn't need locks and executes tasks safely in parallel without conflicts.  
-Both the resource description (`Meta.hpp`) and the scheduler (`MetaScheduler.hpp`)
-are pure C++26 with no third-party dependencies.
+and C++26 reflection turns those annotations into a compile-time NxN conflict matrix —
+every method-vs-method relationship resolved once at build time as a `constexpr std::array<std::bitset<N>, N>`.
+At runtime the scheduler uses it to build a per-tick dependency list in O(n * count) bitset operations,
+where **n** is the number of tasks in the tick and **count** is the total number of registered methods —
+fixed at compile time as the bitset width.
+Your multi-threaded system doesn't need locks and executes tasks safely in parallel without conflicts.  
 A complete example combining everything is available in the [examples](example/) folder.
 
 ## Overview
@@ -43,7 +45,7 @@ This involves:
     as a `constexpr std::array<std::bitset<N>, N>`, so every conflict relation is resolved at compile-time.
 - **Priority-aware dependency scheduling:**
     `Meta::CScheduler` consumes the precomputed matrix and turns a per-tick task queue into a list of tasks
-    with explicit predecessor indices, in O(n² / 64) bitset operations.
+    with explicit predecessor indices, in O(n * count) bitset operations.
     Priority controls ordering between tasks but never introduces artificial barriers between non-conflicting tasks.
 
 ## Example
