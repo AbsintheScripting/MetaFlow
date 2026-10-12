@@ -85,14 +85,20 @@ namespace Meta
 		}();
 
 		// CONFLICT_MASK: bit B is set if and only if this task conflicts with the B-th registered method.
-		// Each of our annotations contributes its precomputed conflict row from the global matrix;
+		// By default each of our annotations contributes its memoised conflict row (CONFLICT_ROW_V,
+		// computed once per TU, O(N)), so the full O(N^2) matrix is never instantiated.
+		// With CONFLICT_MATRIX defined, the legacy CONFLICT_ROWS matrix is used instead.
 		// OR-ing those rows gives the union of all methods that conflict with anything we touch.
 		static constexpr TBits CONFLICT_MASK = []
 		{
 			TBits conflictMask{};
-			// For each of our annotation types, look up its registry index, fetch the conflict row at that index
+			// For each of our annotation types, fetch its conflict row
 			// (a bitset of all methods that conflict with this one), and OR it into the accumulator.
+			#ifndef CONFLICT_MATRIX
+			((conflictMask |= TTraits::template CONFLICT_ROW_V<MethodAnnotations>), ...);
+			#else
 			((conflictMask |= TTraits::CONFLICT_ROWS[TTraits::template IndexOf<MethodAnnotations>()]), ...);
+			#endif
 			return conflictMask;
 		}();
 

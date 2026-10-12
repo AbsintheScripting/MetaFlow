@@ -168,6 +168,11 @@ int main()
 	static_assert(Meta::methods_conflict<Meta::Foo::MMethodC, Meta::Bar::MSetAnotherString>()); // E vs C
 	// CNoResources never conflicts with anything, including itself
 	static_assert(!Meta::methods_conflict<Meta::CNoResources, Meta::CNoResources>());
+	#ifndef CONFLICT_MATRIX
+	// Memoised variants give the same results
+	static_assert(Meta::METHODS_CONFLICT_V<Meta::Foo::MReadSomeString, Meta::Bar::MMethod>); // A vs B
+	static_assert(!Meta::METHODS_CONFLICT_V<Meta::CNoResources, Meta::Foo::MReadSomeString>); // D vs A
+	#endif
 
 	/***************
 	 * Runtime tests

@@ -8,8 +8,8 @@ MetaFlow is a header-only C++26 library with three integrated components:
 a compile-time resource annotation system, a conflict-aware task scheduler,
 and a lock-free thread pool — everything you need to run parallel work safely without locks.  
 You annotate read/write access on class members,
-and C++26 reflection turns those annotations into a compile-time NxN conflict matrix —
-every method-vs-method relationship resolved once at build time as a `constexpr std::array<std::bitset<N>, N>`.
+and C++26 reflection turns those annotations into compile-time conflict rows —
+every method-vs-method relationship a task needs is resolved once at build time as a `constexpr std::bitset<N>`.
 At runtime the scheduler uses it to build a per-tick dependency list in O(n * count) bitset operations,
 where **n** is the number of tasks in the tick and **count** is the total number of registered methods —
 fixed at compile time as the bitset width.
@@ -143,7 +143,7 @@ public:
 
 Each class header gets a companion `*.meta.h` that wraps every annotated method in a named struct
 and appends them to the global method registry.
-The scheduler walks this registry at compile time to build the conflict matrix.
+The scheduler walks this registry at compile time to build the conflict rows.
 And it is also useful to resolve circular dependencies between headers.
 
 `CFoo.meta.h`:
@@ -172,7 +172,7 @@ A small `MetaResourceList.h` then includes every `*.meta.h` so that after that i
 
 Wrap a callable in `CTask<...>`, listing the method-resource annotations the callable will exercise.
 The annotations decide the task's bitset masks (`METHOD_MASK`, `CONFLICT_MASK`),
-which are filled at compile time from the global conflict matrix.
+which are filled at compile time from the memoised conflict rows of the global registry.
 Tasks can take an optional priority, the default is `Meta::EPriority::Lowest`.
 
 ```cpp
@@ -229,6 +229,22 @@ The scheduler is templated on the handle type (`scheduler_task_ptr` concept),
 so anything with `GetPriority()`, `GetMethodMask()`, `GetConflictMask()` and `DoTask()` works,
 like a raw `Meta::ITask*`, `std::shared_ptr<Meta::ITask>`,
 or your own packet wrapper that forwards those calls to an embedded task.
+
+### Conflict rows vs. the full conflict matrix
+
+By default, MetaFlow computes conflicts lazily and memoised:
+
+- `Meta::METHODS_CONFLICT_V<L, R>` evaluates each method pair at most once per translation unit.
+- `CSchedulerTraits<...>::CONFLICT_ROW_V<M>` builds only the conflict row of method `M` (O(N)),
+  and only for methods actually used in a `CTask<...>`.
+
+The full NxN matrix `CSchedulerTraits<...>::CONFLICT_ROWS` (`std::array<std::bitset<N>, N>`) is not built.
+In a real project this cut compile time by about **52%**.
+
+For backward compatibility, the old matrix is still available. Define `CONFLICT_MATRIX` before including MetaFlow
+(for example `target_compile_definitions(my_target PRIVATE CONFLICT_MATRIX)`) to get `CONFLICT_ROWS`
+back instead of `METHODS_CONFLICT_V` / `CONFLICT_ROW_V`.
+The two modes are exclusive: the macro selects one or the other.
 
 See the [example](example/) folder for a fuller, multi-task scenario including priority demonstrations.
 

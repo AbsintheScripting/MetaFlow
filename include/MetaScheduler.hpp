@@ -118,6 +118,14 @@ namespace Meta
 			decltype(Right::GetFilteredResources())>();
 	}
 
+	#ifndef CONFLICT_MATRIX
+	/**
+	 * \brief Memoised methods_conflict: each (Left, Right) pair is evaluated once per translation unit.
+	 */
+	template <method_resources Left, method_resources Right>
+	inline constexpr bool METHODS_CONFLICT_V = methods_conflict<Left, Right>();
+	#endif
+
 	/*
 	 * ################################################
 	 * scheduler traits -- precomputed conflict matrix
@@ -165,8 +173,31 @@ namespace Meta
 			return found;
 		}
 
+		#ifndef CONFLICT_MATRIX
 		/**
-		 * \brief Conflict matrix indexed by registry position.
+		 * \brief Single row of the conflict matrix, computed at compile time for one method only (O(N)),
+		 *        without instantiating the full O(N^2) matrix (define CONFLICT_MATRIX for the legacy CONFLICT_ROWS).
+		 */
+		template <typename Method>
+		static consteval TBits ConflictRowOf()
+		{
+			TBits row{};
+			size_t bit = 0;
+			(row.set(bit++, METHODS_CONFLICT_V<Method, Methods>), ...);
+			return row;
+		}
+
+		/**
+		 * \brief Memoised conflict row: instantiated once per translation unit and method,
+		 *        so every CTask<...> sharing an annotation reuses the same constant.
+		 */
+		template <typename Method>
+		static constexpr TBits CONFLICT_ROW_V = ConflictRowOf<Method>();
+		#else
+		/**
+		 * \brief Legacy full conflict matrix, only available when CONFLICT_MATRIX is defined.
+		 *        Kept for backward compatibility; prefer CONFLICT_ROW_V (much faster to compile).
+		 *        Conflict matrix indexed by registry position.
 		 *        Row R has bit B set if and only if method R conflicts with method B.
 		 *        The matrix is symmetric (conflict is a symmetric relation)
 		 *        and the diagonal reflects self-conflict.
@@ -196,6 +227,7 @@ namespace Meta
 			(fillRow(std::type_identity<Methods>{}), ...);
 			return rows;
 		}();
+		#endif
 	};
 
 	/*
