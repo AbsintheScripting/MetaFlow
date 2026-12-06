@@ -1,5 +1,7 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <meta>
 #include <type_traits>
 
@@ -38,25 +40,25 @@ namespace Meta
 	template <typename... Ls>
 	using TConcatTypeList = typename CTypeListConcat<Ls...>::TType;
 
-	template <std::size_t Idx, typename TypeList>
+	template <size_t Idx, typename TypeList>
 	struct CTypeListAt;
 
-	template <std::size_t Idx, typename... Ts>
+	template <size_t Idx, typename... Ts>
 	struct CTypeListAt<Idx, CTypeList<Ts...>>
 	{
 		using TType = Ts...[Idx];   // C++26 pack indexing
 	};
 
-	template <std::size_t Idx, typename TypeList>
+	template <size_t Idx, typename TypeList>
 	using TTypeListAt = typename CTypeListAt<Idx, TypeList>::TType;
 
-	template <std::size_t Idx, typename TypeList>
+	template <size_t Idx, typename TypeList>
 	constexpr TTypeListAt<Idx, TypeList> TypeListAt(TypeList)
 	{
 		return {};
 	}
 
-	template<typename... Types>
+	template <typename... Types>
 	consteval size_t TypeListSize(CTypeList<Types...>)
 	{
 		return sizeof...(Types);
@@ -96,29 +98,29 @@ namespace Meta
 		{
 			constexpr std::string_view cls = std::meta::identifier_of(std::meta::parent_of(Member));
 			constexpr std::string_view name = std::meta::identifier_of(Member);
-			constexpr uint64_t offsetBasis = 14695981039346656037ULL;
-			constexpr uint64_t prime = 1099511628211ULL;
-			uint64_t hash = offsetBasis;
+			constexpr uint64_t OFFSET_BASIS = 14695981039346656037ULL;
+			constexpr uint64_t PRIME = 1099511628211ULL;
+			uint64_t hash = OFFSET_BASIS;
 			for (const char c : cls)
 			{
-				hash ^= static_cast<unsigned char>(c);
-				hash *= prime;
+				hash ^= static_cast<uint8_t>(c);
+				hash *= PRIME;
 			}
-			hash ^= static_cast<unsigned char>(':');
-			hash *= prime;
-			hash ^= static_cast<unsigned char>(':');
-			hash *= prime;
+			hash ^= static_cast<uint8_t>(':');
+			hash *= PRIME;
+			hash ^= static_cast<uint8_t>(':');
+			hash *= PRIME;
 			for (const char c : name)
 			{
-				hash ^= static_cast<unsigned char>(c);
-				hash *= prime;
+				hash ^= static_cast<uint8_t>(c);
+				hash *= PRIME;
 			}
 			return hash;
 		}
 
 		static constexpr uint64_t HASH = ComputeHash();
 
-		static constexpr uint64_t GetHashCode()
+		static constexpr uint64_t GetHashCode() noexcept
 		{
 			return HASH;
 		}
@@ -127,7 +129,7 @@ namespace Meta
 	// Sentinel for tasks that access no resources
 	struct CNoType
 	{
-		int noResource;
+		int32_t noResource;
 	};
 
 	template <EResourceAccessMode AccessMode>
@@ -292,7 +294,7 @@ namespace Meta
 
 	// helper for failed asserts, compiler prints type T
 	template <typename T>
-	inline constexpr bool bAlwaysFalse = false;
+	inline constexpr bool ALWAYS_FALSE = false;
 
 	/*
 	 * ####################################
@@ -326,7 +328,7 @@ namespace Meta
 			else if constexpr (is_method_resource<Resource>)
 				return Resource::GetResources();
 			else
-				static_assert(bAlwaysFalse<Resource>, "Invalid resource type provided");
+				static_assert(ALWAYS_FALSE<Resource>, "Invalid resource type provided");
 		}
 
 		/**
@@ -410,10 +412,19 @@ namespace Meta
 	#define GLOBAL_METHOD_RESOURCE_LIST TGlobalMethodResourcesList
 
 	/*
-	* ####################################
-	* annotation extraction
-	* ####################################
-	*/
+	 * ####################################
+	 * annotation extraction
+	 * ####################################
+	 */
+
+	class CMissingAnnotationError : public std::exception
+	{
+	public:
+		const char* what() const noexcept override
+		{
+			return "method_resources_type_of: No CMethodResources annotation found on method";
+		}
+	};
 
 	/**
 	 * \brief Searches a method's P3394 annotations for the one whose type is a
@@ -426,14 +437,14 @@ namespace Meta
 	{
 		for (const auto& annotation : std::meta::annotations_of(Method))
 		{
-			const auto annotationType = std::meta::remove_cv(std::meta::type_of(annotation));
+			const std::meta::info annotationType = std::meta::remove_cv(std::meta::type_of(annotation));
 			// template_arguments_of is non-empty only for template specializations;
 			// guards against calling template_of on non-template types.
 			if (!std::meta::template_arguments_of(annotationType).empty()
 				&& std::meta::template_of(annotationType) == ^^CMethodResources)
 				return annotationType;
 		}
-		throw "method_resources_type_of: No CMethodResources annotation found on method";
+		throw CMissingAnnotationError{};
 	}
 
 	/**
@@ -444,10 +455,10 @@ namespace Meta
 	using TAnnotation = typename [:method_resources_type_of<Method>():];
 
 	/*
-	* ####################################
-	* helper methods
-	* ####################################
-	*/
+	 * ####################################
+	 * helper methods
+	 * ####################################
+	 */
 
 	template <typename T, typename List>
 	struct CListContains;
@@ -462,7 +473,7 @@ namespace Meta
 	{
 		if constexpr (!CListContains<T, List>::value)
 		{
-			static_assert(bAlwaysFalse<T>,
+			static_assert(ALWAYS_FALSE<T>,
 			              "Resource exists in left resource list but not in right resource list");
 		}
 	}
@@ -472,7 +483,7 @@ namespace Meta
 	{
 		if constexpr (!CListContains<T, List>::value)
 		{
-			static_assert(bAlwaysFalse<T>,
+			static_assert(ALWAYS_FALSE<T>,
 			              "Resource exists in right resource list but not in left resource list");
 		}
 	}
@@ -491,7 +502,7 @@ namespace Meta
 			return true;
 		}
 
-		static constexpr bool bValue = Check();
+		static constexpr bool VALUE = Check();
 	};
 
 	/**
@@ -505,12 +516,12 @@ namespace Meta
 		CMethodResources<ResourcesLeft...>,
 		CMethodResources<ResourcesRight...>)
 	{
-		using LeftList =
+		using TLeftList =
 			decltype(CMethodResources<ResourcesLeft...>::GetFilteredResources());
 
-		using RightList =
+		using TRightList =
 			decltype(CMethodResources<ResourcesRight...>::GetFilteredResources());
 
-		return CListSameTypes<LeftList, RightList>::bValue;
+		return CListSameTypes<TLeftList, TRightList>::VALUE;
 	}
 }

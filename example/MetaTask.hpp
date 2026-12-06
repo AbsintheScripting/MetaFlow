@@ -3,8 +3,8 @@
 #include <functional>
 #include <utility>
 
-#include <../include/Meta.hpp>
-#include <../include/MetaScheduler.hpp>
+#include <Meta.hpp>
+#include <MetaScheduler.hpp>
 
 #include "MetaResourceList.h"
 
@@ -23,16 +23,19 @@ namespace Meta
 		ITask() = default;
 
 		explicit ITask(TTaskFunction&& task_function,
-		               const TPriority priority = EPriority::Lowest)
+		               const TPriority priority = EPriority::LOWEST)
 			: function(std::move(task_function)),
 			  priority(priority)
 		{}
 
 		virtual ~ITask() = default;
 
-		virtual size_t GetNumResources() = 0;
-		virtual std::any GetMetaResource(size_t idx) = 0;
-		virtual std::any GetMetaResources() = 0;
+		[[nodiscard]]
+		virtual size_t GetNumResources() const noexcept = 0;
+		[[nodiscard]]
+		virtual std::any GetMetaResource(size_t idx) const = 0;
+		[[nodiscard]]
+		virtual std::any GetMetaResources() const = 0;
 
 		// Bitsets over the global method registry.
 		// Bit B is set in METHOD_MASK if and only if this task touches the B-th registered method;
@@ -40,9 +43,9 @@ namespace Meta
 		// Both masks are compile-time constants per concrete CTask specialization,
 		// so the runtime cost is one virtual call plus a single bitset reference.
 		[[nodiscard]]
-		virtual const TSchedulerBits& GetMethodMask() const = 0;
+		virtual const TSchedulerBits& GetMethodMask() const noexcept = 0;
 		[[nodiscard]]
-		virtual const TSchedulerBits& GetConflictMask() const = 0;
+		virtual const TSchedulerBits& GetConflictMask() const noexcept = 0;
 
 		[[nodiscard]]
 		TPriority GetPriority() const noexcept
@@ -57,7 +60,7 @@ namespace Meta
 
 	private:
 		TTaskFunction function;
-		TPriority priority = EPriority::Lowest;
+		TPriority priority = EPriority::LOWEST;
 	};
 
 	template <method_resources... MethodAnnotations>
@@ -69,7 +72,7 @@ namespace Meta
 		using TBits = TSchedulerBits;
 
 		// Retrieves the underlying resources of each method annotation,
-		// concatenates them to one tuple and filters out duplicates.
+		// concatenates them to one type list and filters out duplicates.
 		static constexpr auto GetFilteredResources();
 
 		// METHOD_MASK: bit B is set if and only if this task touches the B-th registered method.
@@ -78,9 +81,13 @@ namespace Meta
 		static constexpr TBits METHOD_MASK = []
 		{
 			TBits methodMask{};
-			// Fold over MethodAnnotations: for each type M, find its registry index and turn on that bit.
+			// For each method annotation, find its registry index and turn on that bit.
 			// Order does not matter; bits are independent.
-			((methodMask.set(TTraits::template IndexOf<MethodAnnotations>())), ...);
+			template for (constexpr auto method_annotation : { ^^MethodAnnotations... })
+			{
+				using TMethodAnnotation = [:method_annotation:];
+				methodMask.set(TTraits::template IndexOf<TMethodAnnotation>());
+			}
 			return methodMask;
 		}();
 
@@ -92,117 +99,103 @@ namespace Meta
 		static constexpr TBits CONFLICT_MASK = []
 		{
 			TBits conflictMask{};
-			// For each of our annotation types, fetch its conflict row
-			// (a bitset of all methods that conflict with this one), and OR it into the accumulator.
-			#ifndef CONFLICT_MATRIX
-			((conflictMask |= TTraits::template CONFLICT_ROW_V<MethodAnnotations>), ...);
-			#else
-			((conflictMask |= TTraits::CONFLICT_ROWS[TTraits::template IndexOf<MethodAnnotations>()]), ...);
-			#endif
+			// For each annotation, fetch its conflict row and OR it into the accumulator.
+			template for (constexpr auto method_annotation : { ^^MethodAnnotations... })
+			{
+				using TMethodAnnotation = [:method_annotation:];
+				#ifndef CONFLICT_MATRIX
+				conflictMask |= TTraits::template CONFLICT_ROW_V<TMethodAnnotation>;
+				#else
+				conflictMask |= TTraits::CONFLICT_ROWS[TTraits::template IndexOf<TMethodAnnotation>()];
+				#endif
+			}
 			return conflictMask;
 		}();
 
 		CTask() = default;
 
 		explicit CTask(TTaskFunction&& task_function,
-		               TPriority priority = EPriority::Lowest)
+		               const TPriority priority = EPriority::LOWEST)
 			: ITask(std::move(task_function), priority)
 		{}
 
 		~CTask() override = default;
 
-		size_t GetNumResources() override
+		[[nodiscard]]
+		size_t GetNumResources() const noexcept override
 		{
 			return NUM_RESOURCES;
 		}
 
-		std::any GetMetaResource(size_t idx) override
+		[[nodiscard]]
+		std::any GetMetaResource(const size_t idx) const override
 		{
 			return GetResourceElementAt(idx, std::make_index_sequence<NUM_RESOURCES>{});
 		}
 
-		std::any GetMetaResources() override
+		[[nodiscard]]
+		std::any GetMetaResources() const override
 		{
 			return RESOURCES;
 		}
 
 		[[nodiscard]]
-		const TBits& GetMethodMask() const override
+		const TBits& GetMethodMask() const noexcept override
 		{
 			return METHOD_MASK;
 		}
 
 		[[nodiscard]]
-		const TBits& GetConflictMask() const override
+		const TBits& GetConflictMask() const noexcept override
 		{
 			return CONFLICT_MASK;
 		}
 
 	private:
-		static constexpr auto RESOURCES = TResources{};
-		static constexpr auto NUM_RESOURCES = TypeListSize(TResources{});
+		static constexpr TResources RESOURCES{};
+		static constexpr size_t NUM_RESOURCES = TypeListSize(TResources{});
 
-		// Helper function to get a tuple element by runtime index
-		template <size_t Idx>
-		static std::any GetResourceElementAt(size_t idx);
-		// Base case: if index doesn't match any of the tuple indices
-		template <size_t Idx>
-		static std::any GetResourceElementAt(std::index_sequence<>);
-		// Recursive helper to iterate over the tuple
+		// Helper function to get a type-list element by runtime index.
 		template <size_t... Idx>
-		static std::any GetResourceElementAt(size_t idx, std::index_sequence<Idx...>);
+		static std::any GetResourceElementAt(size_t element_index, std::index_sequence<Idx...>);
 
-		// concatenates all filtered resources into one tuple
+		// Concatenates all filtered resources into one type list.
 		static constexpr auto ConcatAllResources();
-		//
-		template <method_or_member_resources ... Resources>
+		template <method_or_member_resources... Resources>
 		static constexpr auto UniqueResources(CTypeList<Resources...>);
-		// filters out duplicates
+		// Filters out duplicates.
 		template <method_or_member_resources... UnfilteredResources>
 		static constexpr auto FilterResources(CTypeList<UnfilteredResources...>);
 	};
 
-	template <method_resources ... MethodAnnotations>
-	template <size_t Idx>
-	std::any CTask<MethodAnnotations...>::GetResourceElementAt(const size_t idx)
-	{
-		if (idx == Idx)
-			return Meta::TypeListAt<Idx>(RESOURCES); // Return the element wrapped in std::any
-		return {};
-		// Default to an empty std::any if not the correct index
-	}
-
-	template <method_resources ... MethodAnnotations>
-	template <size_t Idx>
-	std::any CTask<MethodAnnotations...>::GetResourceElementAt(std::index_sequence<>)
-	{
-		return {}; // Return empty std::any if no valid index is found
-	}
-
-	template <method_resources ... MethodAnnotations>
+	template <method_resources... MethodAnnotations>
 	template <size_t... Idx>
-	std::any CTask<MethodAnnotations...>::GetResourceElementAt(size_t idx, std::index_sequence<Idx...>)
+	std::any CTask<MethodAnnotations...>::GetResourceElementAt(const size_t element_index, std::index_sequence<Idx...>)
 	{
 		std::any result{};
-		((result = idx == Idx ? Meta::TypeListAt<Idx>(RESOURCES) : result), ...); // Runtime index dispatch
+		template for (constexpr size_t index : { Idx... })
+		{
+			if (element_index == index)
+				result = Meta::TypeListAt<index>(RESOURCES);
+		}
 		return result;
 	}
 
-	template <method_resources ... MethodAnnotations>
+	template <method_resources... MethodAnnotations>
 	constexpr auto CTask<MethodAnnotations...>::GetFilteredResources()
 	{
 		return FilterResources(UniqueResources(ConcatAllResources()));
 	}
 
-	template <method_resources ... MethodAnnotations>
+	template <method_resources... MethodAnnotations>
 	constexpr auto CTask<MethodAnnotations...>::ConcatAllResources()
 	{
-		// each MethodAnnotations::GetFilteredResources() returns a type list of the filtered out resources
+		// Each MethodAnnotations::GetFilteredResources() returns a filtered type list.
 		return Meta::TConcatTypeList<decltype(MethodAnnotations::GetFilteredResources())...>{};
 	}
 
-	template <method_resources ... MethodAnnotations>
-	template <method_or_member_resources ... Resources>
+	template <method_resources... MethodAnnotations>
+	template <method_or_member_resources... Resources>
 	constexpr auto CTask<MethodAnnotations...>::UniqueResources(CTypeList<Resources...>)
 	{
 		// CTypeList<Ts...>
@@ -210,8 +203,8 @@ namespace Meta
 		return TUnique{};
 	}
 
-	template <method_resources ... MethodAnnotations>
-	template <method_or_member_resources ... UnfilteredResources>
+	template <method_resources... MethodAnnotations>
+	template <method_or_member_resources... UnfilteredResources>
 	constexpr auto CTask<MethodAnnotations...>::FilterResources(CTypeList<UnfilteredResources...>)
 	{
 		using TMethodResources = CMethodResources<UnfilteredResources...>;

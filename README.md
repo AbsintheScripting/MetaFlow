@@ -173,26 +173,26 @@ A small `MetaResourceList.h` then includes every `*.meta.h` so that after that i
 Wrap a callable in `CTask<...>`, listing the method-resource annotations the callable will exercise.
 The annotations decide the task's bitset masks (`METHOD_MASK`, `CONFLICT_MASK`),
 which are filled at compile time from the memoised conflict rows of the global registry.
-Tasks can take an optional priority, the default is `Meta::EPriority::Lowest`.
+Tasks can take an optional priority, the default is `Meta::CPriority::LOWEST`.
 
 ```cpp
 #include "MetaResourceList.h"
 #include "MetaTask.hpp"
 
 // Task A: high priority, will read+write everything Foo::Method touches.
-auto taskA = std::make_shared<CTask<Meta::Foo::MMethod>>(
+auto pTaskA = std::make_shared<CTask<Meta::Foo::MMethod>>(
     [&]{ myFoo.Method(); },
-    Meta::EPriority::High
+    Meta::CPriority::HIGH
 );
 
 // Task B: default priority, reads CFoo::someNumber and calls CFoo::Method through CBar.
-auto taskB = std::make_shared<CTask<Meta::Bar::MMethodCallingMethod>>(
+auto pTaskB = std::make_shared<CTask<Meta::Bar::MMethodCallingMethod>>(
     [&]{ myBar.MethodCallingMethod(myFoo); }
 );
 ```
 
 Priority is a plain `int32_t` axis (`Meta::TPriority`);
-the `Meta::EPriority` struct exposes named anchors (`Lowest`, `Low`, `Normal`, `High`, `Critical`),
+the `Meta::EPriority` struct exposes named anchors (`LOWEST`, `LOW`, `NORMAL`, `HIGH`, `CRITICAL`),
 and callers are free to add their own constants in between without modifying the scheduler.
 
 ### 4. Running the scheduler
@@ -209,7 +209,7 @@ You can see a comparison of the two in the next chapter.
 ```cpp
 #include <MetaScheduler.hpp>
 
-std::vector<std::shared_ptr<Meta::ITask>> tasks = { taskA, taskB };
+std::vector<std::shared_ptr<Meta::ITask>> tasks = { pTaskA, pTaskB };
 std::span<const std::shared_ptr<Meta::ITask>> view{tasks};
 
 const size_t workerCount = std::thread::hardware_concurrency();

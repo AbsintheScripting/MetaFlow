@@ -1,11 +1,13 @@
 #pragma once
-#include <Meta.hpp>
 #include <string>
+
+#include <Meta.hpp>
 
 class CBar
 {
 protected:
 	std::string anotherString; // CMeta::TAnotherString
+
 public:
 	int someNumber; // CMeta::TSomeNumber
 	std::string someString = "Null"; // CMeta::TSomeString

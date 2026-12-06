@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-#include "IMetaThreadPool.hpp"
+#include "IMetaThreadPool.h"
 
 namespace Meta
 {
@@ -48,14 +48,14 @@ namespace Meta
 
 	public:
 		/**
-		 * \brief Spawn `numWorkers` threads and ready them to consume from the ring.
-		 *        `spinIterations` controls how many yield-spins a worker performs after finding the queue empty
+		 * \brief Spawn `num_workers` threads and ready them to consume from the ring.
+		 *        `spin_iterations` controls how many yield-spins a worker performs after finding the queue empty
 		 *        before it parks on the semaphore.
 		 *        Higher values reduce wake/sleep traffic during sustained submissions at the cost of idle CPU.
 		 */
-		explicit CMetaLockFreeThreadPool(const size_t numWorkers = std::thread::hardware_concurrency(),
-		                                 const size_t spinIterations = 64)
-			: maxSpinIterations(spinIterations),
+		explicit CMetaLockFreeThreadPool(const size_t num_workers = std::thread::hardware_concurrency(),
+		                                 const size_t spin_iterations = 64)
+			: maxSpinIterations(spin_iterations),
 			  taskRing(Capacity),
 			  semaphore(0)
 		{
@@ -67,7 +67,7 @@ namespace Meta
 
 			// At least one worker so RunTask always makes forward progress, even on a single-core box
 			// or when hardware_concurrency() returns 0 (allowed by the standard).
-			const size_t workerCount = numWorkers == 0 ? 1 : numWorkers;
+			const size_t workerCount = num_workers == 0 ? 1 : num_workers;
 			threadPool.reserve(workerCount);
 			for (size_t workerIdx = 0; workerIdx < workerCount; ++workerIdx)
 				threadPool.emplace_back([this]
@@ -78,9 +78,9 @@ namespace Meta
 
 		~CMetaLockFreeThreadPool() override
 		{
-			stopFlag.store(true, std::memory_order_release);
+			bStopFlag.store(true, std::memory_order_release);
 			// Release one token per worker so every parked worker observes the stop flag.
-			// Workers spinning on the queue see stopFlag directly without needing a token.
+			// Workers spinning on the queue see bStopFlag directly without needing a token.
 			semaphore.release(static_cast<std::ptrdiff_t>(threadPool.size()));
 			for (auto& worker : threadPool)
 				if (worker.joinable())
@@ -97,7 +97,7 @@ namespace Meta
 			size_t pos = head.load(std::memory_order_relaxed);
 			while (true) // exit condition at diff == 0
 			{
-				Slot& slot = taskRing[pos & kMask];
+				CSlot& slot = taskRing[pos & MASK];
 				const size_t sequenceNum = slot.sequenceNumber.load(std::memory_order_acquire);
 				const auto diff = static_cast<intptr_t>(sequenceNum) - static_cast<intptr_t>(pos);
 				if (diff == 0)
@@ -120,7 +120,7 @@ namespace Meta
 					pos = head.load(std::memory_order_relaxed);
 				}
 			}
-			Slot& claimed = taskRing[pos & kMask];
+			CSlot& claimed = taskRing[pos & MASK];
 			claimed.task = std::move(task);
 			// release: publishes the task to whichever consumer reads sequenceNumber == pos + 1.
 			claimed.sequenceNumber.store(pos + 1, std::memory_order_release);
@@ -131,7 +131,7 @@ namespace Meta
 		}
 
 		[[nodiscard]]
-		size_t GetWorkerCount() const override
+		size_t GetWorkerCount() const noexcept override
 		{
 			return threadPool.size();
 		}
@@ -143,13 +143,13 @@ namespace Meta
 		 *        otherwise a producer and a consumer working on consecutive positions
 		 *        would generate false sharing on the sequenceNumber atomic.
 		 */
-		struct alignas(SlotAlignment) Slot
+		struct alignas(SlotAlignment) CSlot
 		{
-			std::atomic<size_t> sequenceNumber{0};
+			std::atomic<size_t> sequenceNumber{ 0 };
 			std::function<void()> task;
 		};
 
-		static constexpr size_t kMask = Capacity - 1;
+		static constexpr size_t MASK = Capacity - 1;
 
 		/**
 		 * \brief Vyukov MPMC dequeue.
@@ -163,7 +163,7 @@ namespace Meta
 			size_t pos = tail.load(std::memory_order_relaxed);
 			while (true) // exit condition when we found the task or queue is empty
 			{
-				Slot& slot = taskRing[pos & kMask];
+				CSlot& slot = taskRing[pos & MASK];
 				const size_t seq = slot.sequenceNumber.load(std::memory_order_acquire);
 				const auto diff = static_cast<intptr_t>(seq) - static_cast<intptr_t>(pos + 1);
 				if (diff == 0)
@@ -182,7 +182,7 @@ namespace Meta
 					pos = tail.load(std::memory_order_relaxed);
 				}
 			}
-			Slot& claimed = taskRing[pos & kMask];
+			CSlot& claimed = taskRing[pos & MASK];
 			out_task = std::move(claimed.task);
 			// Free the slot for the producer that wraps around to position pos + Capacity.
 			claimed.sequenceNumber.store(pos + Capacity, std::memory_order_release);
@@ -192,7 +192,7 @@ namespace Meta
 		void WorkerLoop()
 		{
 			std::function<void()> task;
-			while (!stopFlag.load(std::memory_order_acquire))
+			while (!bStopFlag.load(std::memory_order_acquire))
 			{
 				// Fast path: try to grab work immediately.
 				// This is the common case during a submission burst from the scheduler's main thread.
@@ -206,17 +206,17 @@ namespace Meta
 				// Spin briefly before parking, using yield() so the OS can hand the CPU to the producer
 				// (the scheduler's main thread) between attempts. A tight pause-only spin instead starves the producer,
 				// because every core is pinned. After the spin budget, fall through to acquire() and park properly.
-				bool gotTask = false;
+				bool bGotTask = false;
 				for (size_t spin = 0; spin < maxSpinIterations; ++spin)
 				{
 					std::this_thread::yield();
 					if (TryPop(task))
 					{
-						gotTask = true;
+						bGotTask = true;
 						break;
 					}
 				}
-				if (gotTask)
+				if (bGotTask)
 				{
 					task();
 					task = nullptr;
@@ -224,18 +224,18 @@ namespace Meta
 				}
 
 				// Park on the semaphore until a producer release()s or the pool stops.
-				// On wake, the outer while re-checks stopFlag and we retry TryPop.
+				// On wake, the outer while re-checks bStopFlag and we retry TryPop.
 				semaphore.acquire();
 			}
 		}
 
 		// Initialization order matches declaration order
 		size_t maxSpinIterations;
-		std::vector<Slot> taskRing;
-		alignas(SlotAlignment) std::atomic<size_t> head{0};
-		alignas(SlotAlignment) std::atomic<size_t> tail{0};
+		std::vector<CSlot> taskRing;
+		alignas(SlotAlignment) std::atomic<size_t> head{ 0 };
+		alignas(SlotAlignment) std::atomic<size_t> tail{ 0 };
 		std::counting_semaphore<> semaphore;
-		std::atomic<bool> stopFlag{false};
+		std::atomic<bool> bStopFlag{ false };
 		std::vector<std::thread> threadPool;
 	};
 }

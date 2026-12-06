@@ -30,8 +30,8 @@ public:
 		                                               CBar::CMeta::TPublicReadSomeString>;
 	};
 
-	explicit CFoo(const bool bPrint = true)
-		: bPrint(bPrint)
+	explicit CFoo(const bool b_print = true)
+		: bPrint(b_print)
 	{}
 
 	[[=CMeta::TMethodA{}]]
@@ -57,7 +57,7 @@ public:
 		MethodB(bar);                                            // inherit everything from MethodB
 		if (bPrint)
 			std::cout << "Bar string: " + bar.someString + '\n'; // read access Bar::someString
-		bar.SetAnotherString("Test");                          // write access Bar::anotherString
+		bar.SetAnotherString("Test");                            // write access Bar::anotherString
 	}
 
 	[[=CMeta::TReadSomeString{}]]

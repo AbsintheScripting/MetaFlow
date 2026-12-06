@@ -4,10 +4,10 @@
 
 namespace Meta::FooBar
 {
-struct MCBarFooVirtualMethod;
-struct MCFooBarVirtualMethod;
-struct MCBarFooAbstractMethod;
-struct MCFooBarAbstractMethod;
+	struct MCBarFooVirtualMethod;
+	struct MCFooBarVirtualMethod;
+	struct MCBarFooAbstractMethod;
+	struct MCFooBarAbstractMethod;
 }
 
 // Interface for CFooBar and CBarFoo
@@ -40,9 +40,10 @@ public:
 	[[=CMeta::TAbstractMethod{}]]
 	virtual int AbstractMethod() // abstract
 	{
-		fooBarNum = 1;    // write access IFooBar::fooBarNum
+		fooBarNum = 1;           // write access IFooBar::fooBarNum
 		return fooBarNum;
 	}
+
 	[[=CMeta::TVirtualMethod{}]]
 	virtual int VirtualMethod() = 0; // pure virtual
 };

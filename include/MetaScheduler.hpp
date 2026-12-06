@@ -8,13 +8,13 @@
 #include <functional>
 #include <future>
 #include <memory>
-#include <Meta.hpp>
 #include <span>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
-#include "IMetaThreadPool.hpp"
+#include "IMetaThreadPool.h"
+#include "Meta.hpp"
 
 namespace Meta
 {
@@ -31,11 +31,11 @@ namespace Meta
 	// without modifying the scheduler.
 	struct EPriority
 	{
-		static constexpr TPriority Lowest = 0;
-		static constexpr TPriority Low = 100;
-		static constexpr TPriority Normal = 500;
-		static constexpr TPriority High = 900;
-		static constexpr TPriority Critical = 1000;
+		static constexpr TPriority LOWEST = 0;
+		static constexpr TPriority LOW = 100;
+		static constexpr TPriority NORMAL = 500;
+		static constexpr TPriority HIGH = 900;
+		static constexpr TPriority CRITICAL = 1000;
 	};
 
 	/*
@@ -251,12 +251,12 @@ namespace Meta
 	 */
 
 	template <typename T>
-	concept scheduler_task_ptr = requires(const T& p)
+	concept scheduler_task_ptr = requires(const T& p_task)
 	{
-		{ p->GetPriority() } -> std::convertible_to<TPriority>;
-		p->GetMethodMask();
-		p->GetConflictMask();
-		p->DoTask();
+		{ p_task->GetPriority() } -> std::convertible_to<TPriority>;
+		p_task->GetMethodMask();
+		p_task->GetConflictMask();
+		p_task->DoTask();
 	};
 
 	class CScheduler
@@ -303,10 +303,10 @@ namespace Meta
 
 			// Step 2: per-method-bit "last writer" tracking.
 			// count is fixed at compile time as the bitset width; we can read it from any task.
-			// Sentinel K_NO_WRITER marks bits that no scheduled task has touched yet.
-			constexpr size_t K_NO_WRITER = SIZE_MAX;
+			// Sentinel NO_WRITER marks bits that no scheduled task has touched yet.
+			constexpr size_t NO_WRITER = SIZE_MAX;
 			const size_t count = tasks[orderedTaskIndices.front()]->GetMethodMask().size();
-			std::vector<size_t> lastWriter(count, K_NO_WRITER);
+			std::vector<size_t> lastWriter(count, NO_WRITER);
 
 			// Scratch buffer reused across iterations to avoid reallocation churn.
 			std::vector<size_t> parents;
@@ -324,7 +324,7 @@ namespace Meta
 					if (!taskConflictMask.test(bit))
 						continue;
 					const size_t writer = lastWriter[bit];
-					if (writer != K_NO_WRITER)
+					if (writer != NO_WRITER)
 						parents.push_back(writer);
 				}
 
@@ -334,7 +334,7 @@ namespace Meta
 				parents.erase(std::unique(parents.begin(), parents.end()), parents.end());
 
 				const size_t newScheduleIndex = schedule.size();
-				schedule.push_back(CScheduledTask{srcIdx, parents});
+				schedule.push_back(CScheduledTask{ .inputIndex = srcIdx, .parents = parents });
 
 				// Bump lastWriter for every method bit this task writes/owns,
 				// so future tasks that conflict on those bits will see us as their parent.
@@ -394,7 +394,7 @@ namespace Meta
 
 				// Snapshot the task handle for capture;
 				// TaskPtr can be a raw pointer or a shared_ptr -- either way it's cheap to copy.
-				TaskPtr taskHandle = tasks[taskIndex];
+				const TaskPtr pTask = tasks[taskIndex];
 
 				// Fire the worker.
 				// std::launch::async forces a new OS thread (no deferred execution), which we need:
@@ -402,7 +402,7 @@ namespace Meta
 				// and we want true parallelism between non-conflicting tasks.
 				*pFuture = std::async(
 					std::launch::async,
-					[taskHandle, parents = std::move(parentFutures), &is_running_fn]() mutable -> void
+					[pTask, parents = std::move(parentFutures), &is_running_fn]() mutable -> void
 					{
 						// Cooperative cancellation:
 						// if the host (e.g. the game server) has stopped running,
@@ -413,12 +413,12 @@ namespace Meta
 						// Wait on every parent future to finish before we touch any shared resource.
 						// Locking a weak_ptr is safe even if the parent has already been destroyed;
 						// But the `futures` vector outlives this lambda because we block at the end of Execute.
-						for (auto& parentWeakPtr : parents)
-							if (const auto parentSharedPtr = parentWeakPtr.lock())
-								parentSharedPtr->wait();
+						for (auto& pParentWeak : parents)
+							if (const auto pParent = pParentWeak.lock())
+								pParent->wait();
 
 						// All parents done -- safe to run the task body.
-						taskHandle->DoTask();
+						pTask->DoTask();
 					}
 				);
 			}
@@ -426,9 +426,9 @@ namespace Meta
 			// Tick barrier: do not return until every async worker has finished.
 			// The next tick must start from a quiescent state,
 			// so the executor's contract is "synchronous from the caller's view".
-			for (auto& future : futures)
-				if (future)
-					future->wait();
+			for (auto& pFuture : futures)
+				if (pFuture)
+					pFuture->wait();
 		}
 
 		/**
@@ -465,9 +465,8 @@ namespace Meta
 			// One contiguous allocation for all completion flags,
 			// instead of N heap allocations behind N std::future shared states.
 			// atomic<bool> is neither movable nor copyable, so std::vector cannot hold it directly;
-			// a unique_ptr to a raw array works,
-			// because array new value-initialises each element (false) without per-element copy/move.
-			const std::unique_ptr<std::atomic<bool>[]> tasksDone(new std::atomic<bool>[scheduleSize]());
+			// make_unique_for_overwrite would leave the flags uninitialised, so value-initialise them explicitly.
+			const auto pTasksDone = std::make_unique<std::atomic<bool>[]>(scheduleSize);
 
 			for (size_t scheduleIdx = 0; scheduleIdx < scheduleSize; ++scheduleIdx)
 			{
@@ -477,33 +476,33 @@ namespace Meta
 				// every parent index is < schedule index and has already had its slot allocated;
 				// atomic<bool>::wait(false) returns immediately if the flag is already true.
 				for (const size_t parentIdx : parents)
-					tasksDone[parentIdx].wait(false, std::memory_order_acquire);
+					pTasksDone[parentIdx].wait(false, std::memory_order_acquire);
 
 				// Cooperative cancellation: check after parents are done so partial fences hold,
 				// but skip the task body and mark this slot done so children can proceed.
 				if (!is_running_fn()) [[unlikely]]
 				{
-					tasksDone[scheduleIdx].store(true, std::memory_order_release);
-					tasksDone[scheduleIdx].notify_all();
+					pTasksDone[scheduleIdx].store(true, std::memory_order_release);
+					pTasksDone[scheduleIdx].notify_all();
 					continue;
 				}
 
-				TaskPtr taskHandle = tasks[taskIdx];
-				std::atomic<bool>* doneFlag = &tasksDone[scheduleIdx];
-				pool.RunTask([taskHandle, doneFlag]
+				const TaskPtr pTask = tasks[taskIdx];
+				std::atomic<bool>* pDoneFlag = &pTasksDone[scheduleIdx];
+				pool.RunTask([pTask, pDoneFlag] -> void
 				{
-					taskHandle->DoTask();
+					pTask->DoTask();
 					// Publish completion: release the task's side-effects to anyone waiting,
 					// then wake every waiter
-					doneFlag->store(true, std::memory_order_release);
-					doneFlag->notify_all();
+					pDoneFlag->store(true, std::memory_order_release);
+					pDoneFlag->notify_all();
 				});
 			}
 
 			// Tick barrier: do not return until every submitted task has finished.
 			// The next tick must start from a quiescent state, matching ExecuteAsync's contract.
 			for (size_t scheduleIdx = 0; scheduleIdx < scheduleSize; ++scheduleIdx)
-				tasksDone[scheduleIdx].wait(false, std::memory_order_acquire);
+				pTasksDone[scheduleIdx].wait(false, std::memory_order_acquire);
 		}
 
 		/**

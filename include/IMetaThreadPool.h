@@ -35,7 +35,8 @@ namespace Meta
 		 * \brief Number of OS threads the pool keeps alive.
 		 *        Useful for sanity checks and for sizing decisions in callers.
 		 */
-		[[nodiscard]] virtual size_t GetWorkerCount() const = 0;
+		[[nodiscard]]
+		virtual size_t GetWorkerCount() const noexcept = 0;
 
 	protected:
 		IMetaThreadPool() = default;

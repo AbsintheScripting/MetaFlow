@@ -6,6 +6,7 @@
 class CBarFoo : public IFooBar
 {
 	int barFooNum = 0; // CMeta::TBarFooNum
+
 public:
 	struct CMeta
 	{

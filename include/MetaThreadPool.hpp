@@ -9,7 +9,7 @@
 #include <utility>
 #include <vector>
 
-#include "IMetaThreadPool.hpp"
+#include "IMetaThreadPool.h"
 
 namespace Meta
 {
@@ -30,14 +30,14 @@ namespace Meta
 
 	public:
 		/**
-		 * \brief Spawn `numWorkers` threads and ready them to consume from the queue.
+		 * \brief Spawn `num_workers` threads and ready them to consume from the queue.
 		 */
-		explicit CMetaThreadPool(const size_t numWorkers = std::thread::hardware_concurrency())
-			: stopFlag(false)
+		explicit CMetaThreadPool(const size_t num_workers = std::thread::hardware_concurrency())
+			: bStopFlag(false)
 		{
 			// At least one worker so RunTask always makes forward progress,
 			// even on a single-core box or when hardware_concurrency() returns 0 (allowed by the standard).
-			const size_t workerCount = numWorkers == 0 ? 1 : numWorkers;
+			const size_t workerCount = num_workers == 0 ? 1 : num_workers;
 			threadPool.reserve(workerCount);
 			for (size_t workerIdx = 0; workerIdx < workerCount; ++workerIdx)
 				threadPool.emplace_back([this]
@@ -50,7 +50,7 @@ namespace Meta
 		{
 			{ // CRITICAL SECTION
 				std::lock_guard lock(threadPoolMutex);
-				stopFlag.store(true, std::memory_order_release);
+				bStopFlag.store(true, std::memory_order_release);
 			} // END CRITICAL SECTION
 			conditionVar.notify_all();
 			for (auto& worker : threadPool)
@@ -70,7 +70,8 @@ namespace Meta
 			conditionVar.notify_one();
 		}
 
-		[[nodiscard]] size_t GetWorkerCount() const override
+		[[nodiscard]]
+		size_t GetWorkerCount() const noexcept override
 		{
 			return threadPool.size();
 		}
@@ -87,7 +88,7 @@ namespace Meta
 					conditionVar.wait(lock,
 					                  [this]() -> bool
 					                  {
-						                  return stopFlag.load(std::memory_order_acquire) || !taskQueue.empty();
+						                  return bStopFlag.load(std::memory_order_acquire) || !taskQueue.empty();
 					                  });
 					if (taskQueue.empty())
 					{
@@ -107,6 +108,6 @@ namespace Meta
 		alignas(SlotAlignment) std::deque<std::function<void()>> taskQueue;
 		std::mutex threadPoolMutex;
 		std::condition_variable conditionVar;
-		std::atomic<bool> stopFlag;
+		std::atomic<bool> bStopFlag;
 	};
 }
